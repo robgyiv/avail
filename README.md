@@ -513,6 +513,20 @@ The command will:
 
 **Note:** Your calendar event details never leave your machine. Only the derived availability time slots are sent to the API.
 
+### Invitations
+
+When someone picks a time on your avail.website page, you approve the request and both of you get a calendar invite. Review and answer requests from the terminal (this uses the same API token as `avail push`):
+
+```bash
+avail invitations                     # requests waiting for you, and upcoming bookings with each person's answer
+avail invitations approve ID          # approve a request, or a proposed new time
+avail invitations decline ID
+avail invitations cancel ID           # cancel an invited booking; both people are notified
+avail invitations reschedule ID --start 2026-12-23T11:00 [--duration 30m]
+```
+
+`ID` can be any unique prefix of the ID shown in the list. Times are shown in your configured timezone, plus the other person's when known. `--start` is read in your configured timezone, and `--duration` defaults to the booking's current length.
+
 ### Help
 
 View available commands and options:
@@ -522,6 +536,7 @@ avail --help
 avail show --help
 avail copy --help
 avail push --help
+avail invitations --help
 ```
 
 Check which version you're running:
