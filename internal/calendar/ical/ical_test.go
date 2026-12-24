@@ -256,6 +256,26 @@ func TestParseICalDuration_ValidFormats(t *testing.T) {
 			input:    "PT1H30M",
 			wantMins: 90,
 		},
+		{
+			name:     "days and hours",
+			input:    "P1DT2H",
+			wantMins: 26 * 60,
+		},
+		{
+			name:     "days, hours, minutes and seconds",
+			input:    "P2DT3H4M60S",
+			wantMins: 2*24*60 + 3*60 + 5,
+		},
+		{
+			name:     "days",
+			input:    "P3D",
+			wantMins: 3 * 24 * 60,
+		},
+		{
+			name:     "weeks",
+			input:    "P2W",
+			wantMins: 14 * 24 * 60,
+		},
 	}
 
 	for _, tt := range tests {

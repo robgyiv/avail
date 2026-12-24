@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,9 +88,10 @@ var (
 )
 
 // propertyPattern builds a pattern matching one iCalendar property line, capturing
-// its parameters and its value separately. Property names are case-insensitive.
+// its parameters and its value separately. Property names are case-insensitive. A
+// quoted parameter can contain colons, as in TZID="(UTC+00:00) Dublin, London".
 func propertyPattern(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?mi)^` + regexp.QuoteMeta(name) + `((?:;[^:\r\n]*)?):(.*)$`)
+	return regexp.MustCompile(`(?mi)^` + regexp.QuoteMeta(name) + `((?:;(?:"[^"\r\n]*"|[^:\r\n])*)?):(.*)$`)
 }
 
 // findProperty extracts a property from a VEVENT block, keeping its parameters
@@ -281,54 +283,32 @@ func parseICalDateTime(value string, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unable to parse date-time: %s", value)
 }
 
-// parseICalDuration parses an iCalendar duration value (e.g., PT1H30M).
+// durationUnit matches one number and unit of a duration, such as the 30M in PT1H30M.
+var durationUnit = regexp.MustCompile(`(\d+)([WDHMS])`)
+
+// parseICalDuration parses an iCalendar duration value (e.g., PT1H30M or P1DT2H).
 func parseICalDuration(value string) (time.Duration, error) {
-	value = strings.TrimSpace(value)
-	if !strings.HasPrefix(value, "P") {
+	value, found := strings.CutPrefix(strings.TrimSpace(value), "P")
+	if !found {
 		return 0, fmt.Errorf("invalid duration format")
 	}
 
-	var duration time.Duration
-	value = strings.TrimPrefix(value, "P")
-
-	// Check for time component (T)
-	if strings.Contains(value, "T") {
-		parts := strings.Split(value, "T")
-		if len(parts) == 2 {
-			timePart := parts[1]
-			// Parse hours
-			if h := regexp.MustCompile(`(\d+)H`).FindStringSubmatch(timePart); len(h) > 1 {
-				var hours int
-				fmt.Sscanf(h[1], "%d", &hours)
-				duration += time.Duration(hours) * time.Hour
-			}
-			// Parse minutes
-			if m := regexp.MustCompile(`(\d+)M`).FindStringSubmatch(timePart); len(m) > 1 {
-				var minutes int
-				fmt.Sscanf(m[1], "%d", &minutes)
-				duration += time.Duration(minutes) * time.Minute
-			}
-			// Parse seconds
-			if s := regexp.MustCompile(`(\d+)S`).FindStringSubmatch(timePart); len(s) > 1 {
-				var seconds int
-				fmt.Sscanf(s[1], "%d", &seconds)
-				duration += time.Duration(seconds) * time.Second
-			}
-		}
-	} else {
-		// Date component (days, weeks)
-		if d := regexp.MustCompile(`(\d+)D`).FindStringSubmatch(value); len(d) > 1 {
-			var days int
-			fmt.Sscanf(d[1], "%d", &days)
-			duration += time.Duration(days) * 24 * time.Hour
-		}
-		if w := regexp.MustCompile(`(\d+)W`).FindStringSubmatch(value); len(w) > 1 {
-			var weeks int
-			fmt.Sscanf(w[1], "%d", &weeks)
-			duration += time.Duration(weeks) * 7 * 24 * time.Hour
-		}
+	units := map[string]time.Duration{
+		"W": 7 * 24 * time.Hour,
+		"D": 24 * time.Hour,
+		"H": time.Hour,
+		"M": time.Minute,
+		"S": time.Second,
 	}
 
+	var duration time.Duration
+	for _, match := range durationUnit.FindAllStringSubmatch(value, -1) {
+		n, err := strconv.Atoi(match[1])
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration: %w", err)
+		}
+		duration += time.Duration(n) * units[match[2]]
+	}
 	return duration, nil
 }
 
