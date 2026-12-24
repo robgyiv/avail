@@ -33,4 +33,4 @@
 ## Configuration & Secrets
 - Local config lives at `~/.config/avail/config.toml`.
 - Credentials are stored in the system keyring or `~/.config/avail/credentials` for API tokens; avoid committing secrets.
-- Use the Go version declared in `go.mod` (currently `1.25.5`).
+- Use the Go version declared in `go.mod` (currently `1.27.5`).
