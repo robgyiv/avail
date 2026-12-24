@@ -24,6 +24,7 @@ const (
 // expander turns the VEVENT blocks of one calendar into occurrences.
 type expander struct {
 	startRange, endRange time.Time
+	zones                *zones
 
 	// changes holds the changed and cancelled occurrences (RECURRENCE-ID) of each
 	// series: UID, then the instant the occurrence originally started, then the
@@ -38,14 +39,16 @@ type expander struct {
 }
 
 // newExpander indexes the changed occurrences in blocks. That takes a pass of its
-// own because a change can appear before the series it belongs to.
-func newExpander(blocks []string, startRange, endRange time.Time) *expander {
+// own because a change can appear before the series it belongs to. data is the whole
+// calendar, for its time zones.
+func newExpander(data string, blocks []string, startRange, endRange time.Time) *expander {
 	x := &expander{
 		startRange: startRange,
 		endRange:   endRange,
 		changes:    make(map[string]map[int64]int),
 		work:       maxWork,
 	}
+	x.zones = newZones(data, startRange.Location(), endRange, &x.work)
 
 	for _, block := range blocks {
 		uid, original, ok := x.changedOccurrence(block)
@@ -53,7 +56,7 @@ func newExpander(blocks []string, startRange, endRange time.Time) *expander {
 			continue
 		}
 		// If the replacement can't be read, leave the original in place.
-		if _, err := parseEvent(block, x.defaultLoc()); err != nil && !isCancelled(block) {
+		if _, err := parseEvent(block, x.zones); err != nil && !isCancelled(block) {
 			continue
 		}
 		if x.changes[uid] == nil {
@@ -66,10 +69,6 @@ func newExpander(blocks []string, startRange, endRange time.Time) *expander {
 	}
 
 	return x
-}
-
-func (x *expander) defaultLoc() *time.Location {
-	return x.startRange.Location()
 }
 
 // expand returns the occurrences of a VEVENT block that overlap the range.
@@ -87,9 +86,9 @@ func (x *expander) expand(block string) []availability.Event {
 
 // single returns a block's own event, without any repeats.
 func (x *expander) single(block string) []availability.Event {
-	event, err := parseVEvent(block, x.startRange, x.endRange)
-	if err != nil || event == nil {
-		return nil // Skip invalid events
+	event, err := parseEvent(block, x.zones)
+	if err != nil || !overlaps(event.Start, event.End, x.startRange, x.endRange) {
+		return nil // Skip invalid events and those outside the range
 	}
 	return []availability.Event{*event}
 }
@@ -113,7 +112,7 @@ func (x *expander) expandChange(block string, recurrenceID *icalProperty) []avai
 
 // expandSeries returns the occurrences of a repeating event.
 func (x *expander) expandSeries(block string) []availability.Event {
-	first, err := parseEvent(block, x.defaultLoc())
+	first, err := parseEvent(block, x.zones)
 	if err != nil {
 		return nil // Skip invalid events
 	}
@@ -150,7 +149,7 @@ func (x *expander) expandSeries(block string) []availability.Event {
 
 	// RDATE before RRULE, so that an RDATE with its own end time wins a tie.
 	for _, prop := range findProperties(block, rdatePattern) {
-		loc := resolveLocation(prop.params["TZID"], x.defaultLoc())
+		loc := x.zones.location(prop.params["TZID"])
 		for _, value := range strings.Split(prop.value, ",") {
 			start, end, err := parseRDate(value, loc, first)
 			if err != nil {
@@ -187,7 +186,7 @@ func (x *expander) expandSeries(block string) []availability.Event {
 func (x *expander) excludedDates(block string) map[int64]bool {
 	excluded := make(map[int64]bool)
 	for _, prop := range findProperties(block, exdatePattern) {
-		loc := resolveLocation(prop.params["TZID"], x.defaultLoc())
+		loc := x.zones.location(prop.params["TZID"])
 		for _, value := range strings.Split(prop.value, ",") {
 			if t, err := parseICalDateTime(value, loc); err == nil {
 				excluded[t.Unix()] = true
@@ -205,7 +204,7 @@ func (x *expander) changedOccurrence(block string) (uid string, original int64, 
 	if recurrenceID == nil || uidProp == nil || uidProp.value == "" {
 		return "", 0, false
 	}
-	loc := resolveLocation(recurrenceID.params["TZID"], x.defaultLoc())
+	loc := x.zones.location(recurrenceID.params["TZID"])
 	t, err := parseICalDateTime(recurrenceID.value, loc)
 	if err != nil {
 		return "", 0, false
