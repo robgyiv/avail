@@ -642,3 +642,49 @@ func TestCalculateAvailability_EventAfterWorkHours(t *testing.T) {
 		t.Errorf("Block end = %v, want %v", blocks[0].End, dayEnd)
 	}
 }
+
+func TestCalculateAvailability_AllDayEvents(t *testing.T) {
+	location := time.UTC
+	workHours := availability.WorkHours{
+		Start: 9 * time.Hour,  // 09:00
+		End:   17 * time.Hour, // 17:00
+	}
+	meetingDuration := 30 * time.Minute
+	bufferDuration := 15 * time.Minute
+
+	startDate := time.Date(2024, 3, 12, 0, 0, 0, 0, location)
+	endDate := time.Date(2024, 3, 13, 0, 0, 0, 0, location)
+	dayStart := time.Date(2024, 3, 12, 9, 0, 0, 0, location)
+	dayEnd := time.Date(2024, 3, 12, 17, 0, 0, 0, location)
+
+	tests := []struct {
+		name  string
+		event availability.Event
+		want  []availability.TimeBlock
+	}{
+		{
+			name:  "all-day event does not block time",
+			event: availability.Event{Start: startDate, End: endDate, AllDay: true},
+			want:  []availability.TimeBlock{{Start: dayStart, End: dayEnd}},
+		},
+		{
+			name:  "timed event covering work hours blocks the day",
+			event: availability.Event{Start: dayStart, End: dayEnd},
+			want:  nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			blocks := CalculateAvailability([]availability.Event{tt.event}, startDate, endDate, workHours, meetingDuration, bufferDuration)
+			if len(blocks) != len(tt.want) {
+				t.Fatalf("got %d blocks, want %d", len(blocks), len(tt.want))
+			}
+			for i, block := range blocks {
+				if !block.Start.Equal(tt.want[i].Start) || !block.End.Equal(tt.want[i].End) {
+					t.Errorf("Block %d = %v to %v, want %v to %v", i, block.Start, block.End, tt.want[i].Start, tt.want[i].End)
+				}
+			}
+		})
+	}
+}

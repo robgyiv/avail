@@ -27,8 +27,17 @@ Remove manual checking and generate up-to-date availability you can share.
 **This CLI is local-first and privacy-first by design:**
 
 - Event details never leave your machine
-- Only derived availability (free/busy time blocks) is shared, and only if you choose to `avail push`
+- Only derived availability is shared, and only if you choose to `avail push`
 - Read-only access wherever possible
+
+`avail push` sends:
+
+- The start and end time of each free block
+- Your configured timezone
+- The date range the blocks cover
+- A timestamp of when the data was generated
+
+It never sends event titles, attendees, locations or descriptions. Your avail.website API token goes with the request to authenticate it.
 
 The hosted service (avail.website) may separately offer an optional Google Calendar link for people who don't want to run a CLI. That's a convenience trade-off, not a replacement — the local-first workflow described here remains fully supported and requires no calendar access on our servers at all.
 
@@ -376,6 +385,11 @@ You can also limit or extend the window with `--days` (`-d`):
 ```bash
 avail show --days 10
 ```
+
+#### All-day events
+
+All-day events don't block time, because they're often birthdays or reminders.
+To block a day, such as a holiday, add a timed event that covers your work hours.
 
 #### JSON output
 
