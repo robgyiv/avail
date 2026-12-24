@@ -3,12 +3,20 @@
 // It is shared by the providers that read .ics data, whether from a local file or
 // a public URL.
 //
-// The parser is deliberately small rather than a full RFC 5545 implementation; it
-// does not handle recurrence rules, line folding, or VTIMEZONE definitions.
+// Repeating events are expanded into their individual occurrences: RRULE (daily,
+// weekly, monthly and yearly), RDATE, EXDATE, and occurrences changed or cancelled
+// through RECURRENCE-ID.
+//
+// The parser is deliberately small rather than a full RFC 5545 implementation. It
+// does not handle VTIMEZONE definitions, rules that repeat within a day,
+// BYYEARDAY, BYWEEKNO, or changes to "this and all later" occurrences. When it
+// can't read part of a repeating event it says so on stderr, because the missing
+// repeats would otherwise look like free time.
 package ical
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -17,30 +25,41 @@ import (
 )
 
 // ParseCalendar parses iCalendar (ICS) data and extracts the events that overlap
-// [startRange, endRange].
+// [startRange, endRange], including every such occurrence of repeating events.
 //
 // Values that carry no zone of their own (floating date-times and DATE values) are
 // interpreted in startRange's location, so callers should pass a range in the
 // user's configured timezone rather than in UTC.
 func ParseCalendar(icalData string, startRange, endRange time.Time) ([]availability.Event, error) {
-	var events []availability.Event
-
 	// Simple iCalendar parser - looks for VEVENT blocks
 	// A more robust implementation would use a proper iCalendar library
-	veventRegex := regexp.MustCompile(`BEGIN:VEVENT[\s\S]*?END:VEVENT`)
-	matches := veventRegex.FindAllString(icalData, -1)
+	blocks := veventPattern.FindAllString(unfoldLines(icalData), -1)
+	for i, block := range blocks {
+		// Alarms can carry their own UID and DURATION, which aren't the event's.
+		blocks[i] = valarmPattern.ReplaceAllString(block, "")
+	}
 
-	for _, match := range matches {
-		event, err := parseVEvent(match, startRange, endRange)
-		if err != nil {
-			continue // Skip invalid events
-		}
-		if event != nil {
-			events = append(events, *event)
-		}
+	x := newExpander(blocks, startRange, endRange)
+
+	var events []availability.Event
+	for _, block := range blocks {
+		events = append(events, x.expand(block)...)
+	}
+
+	if x.incomplete > 0 {
+		// Never include event details here: this may end up in logs.
+		fmt.Fprintf(os.Stderr, "⚠️  %d repeating event(s) in an .ics calendar couldn't be fully read. Some repeats may be missing, so busy times may show as free.\n", x.incomplete)
 	}
 
 	return events, nil
+}
+
+// lineUnfolder removes RFC 5545 3.1 line folds: a line break followed by a single
+// space or tab.
+var lineUnfolder = strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "")
+
+func unfoldLines(data string) string {
+	return lineUnfolder.Replace(data)
 }
 
 // icalProperty is a parsed iCalendar content line: its parameters and its value.
@@ -51,10 +70,20 @@ type icalProperty struct {
 
 // Property patterns are compiled once rather than per event.
 var (
-	dtstartPattern  = propertyPattern("DTSTART")
-	dtendPattern    = propertyPattern("DTEND")
-	durationPattern = propertyPattern("DURATION")
-	summaryPattern  = propertyPattern("SUMMARY")
+	veventPattern = regexp.MustCompile(`BEGIN:VEVENT[\s\S]*?END:VEVENT`)
+	valarmPattern = regexp.MustCompile(`(?i)BEGIN:VALARM[\s\S]*?END:VALARM`)
+
+	dtstartPattern      = propertyPattern("DTSTART")
+	dtendPattern        = propertyPattern("DTEND")
+	durationPattern     = propertyPattern("DURATION")
+	summaryPattern      = propertyPattern("SUMMARY")
+	uidPattern          = propertyPattern("UID")
+	statusPattern       = propertyPattern("STATUS")
+	sequencePattern     = propertyPattern("SEQUENCE")
+	rrulePattern        = propertyPattern("RRULE")
+	rdatePattern        = propertyPattern("RDATE")
+	exdatePattern       = propertyPattern("EXDATE")
+	recurrenceIDPattern = propertyPattern("RECURRENCE-ID")
 )
 
 // propertyPattern builds a pattern matching one iCalendar property line, capturing
@@ -70,7 +99,20 @@ func findProperty(veventData string, pattern *regexp.Regexp) *icalProperty {
 	if match == nil {
 		return nil
 	}
+	return newProperty(match)
+}
 
+// findProperties is findProperty for properties that may appear on several lines.
+func findProperties(veventData string, pattern *regexp.Regexp) []*icalProperty {
+	var props []*icalProperty
+	for _, match := range pattern.FindAllStringSubmatch(veventData, -1) {
+		props = append(props, newProperty(match))
+	}
+	return props
+}
+
+// newProperty builds a property from a propertyPattern match.
+func newProperty(match []string) *icalProperty {
 	prop := &icalProperty{
 		params: make(map[string]string),
 		value:  strings.TrimSpace(match[2]),
@@ -121,13 +163,29 @@ func resolveLocation(tzid string, defaultLoc *time.Location) *time.Location {
 	return defaultLoc
 }
 
-// parseVEvent parses a single VEVENT block.
+// parseVEvent parses a single VEVENT block, ignoring any recurrence. It returns nil
+// if the event falls outside [startRange, endRange].
 func parseVEvent(veventData string, startRange, endRange time.Time) (*availability.Event, error) {
-	event := &availability.Event{}
-
 	// Per RFC 5545 a value without a zone is local to whoever reads the calendar,
 	// which here means the timezone the user configured.
-	defaultLoc := startRange.Location()
+	event, err := parseEvent(veventData, startRange.Location())
+	if err != nil {
+		return nil, err
+	}
+	if !overlaps(event.Start, event.End, startRange, endRange) {
+		return nil, nil // Event outside range
+	}
+	return event, nil
+}
+
+// overlaps reports whether an event touches [startRange, endRange].
+func overlaps(start, end, startRange, endRange time.Time) bool {
+	return !start.After(endRange) && !end.Before(startRange)
+}
+
+// parseEvent parses a single VEVENT block, wherever it falls in time.
+func parseEvent(veventData string, defaultLoc *time.Location) (*availability.Event, error) {
+	event := &availability.Event{}
 
 	dtstart := findProperty(veventData, dtstartPattern)
 	if dtstart == nil {
@@ -171,11 +229,6 @@ func parseVEvent(veventData string, startRange, endRange time.Time) (*availabili
 	// Extract SUMMARY (title)
 	if summary := findProperty(veventData, summaryPattern); summary != nil {
 		event.Title = unescapeICalText(summary.value)
-	}
-
-	// Filter by time range
-	if event.Start.After(endRange) || event.End.Before(startRange) {
-		return nil, nil // Event outside range
 	}
 
 	return event, nil
