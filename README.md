@@ -391,6 +391,20 @@ avail show --days 10
 All-day events don't block time, because they're often birthdays or reminders.
 To block a day, such as a holiday, add a timed event that covers your work hours.
 
+#### Repeating events
+
+Repeating events block time on every date they fall on, including any moved or
+cancelled occurrences. For `.ics` calendars (`network` and `local`), these aren't
+supported:
+
+- Events that repeat hourly or more often, or several times a day
+- Yearly rules based on week numbers or days of the year
+- Changes made to "this and all later" occurrences, where the calendar app doesn't
+  save them as a new series
+
+If `avail` can't fully read a repeating event, it prints a warning, because some of
+its repeats may show as free.
+
 #### JSON output
 
 Pass `--json` to print machine-readable output instead of the human-friendly

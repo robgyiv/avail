@@ -68,6 +68,20 @@ func TestParseVEvent_Timezones(t *testing.T) {
 			wantEnd:   "2026-09-25T01:00:00Z",
 		},
 		{
+			name:      "quoted TZID containing a colon falls back to the user's zone",
+			dtstart:   `DTSTART;TZID="(UTC+00:00) Dublin, London":20260925T100000`,
+			dtend:     `DTEND;TZID="(UTC+00:00) Dublin, London";VALUE=DATE-TIME:20260925T113000`,
+			wantStart: "2026-09-25T00:00:00Z",
+			wantEnd:   "2026-09-25T01:30:00Z",
+		},
+		{
+			name:      "unclosed quote in TZID",
+			dtstart:   `DTSTART;TZID="Europe/Berlin:20260925T100000`,
+			dtend:     `DTEND;TZID="Europe/Berlin:20260925T110000`,
+			wantStart: "2026-09-25T08:00:00Z",
+			wantEnd:   "2026-09-25T09:00:00Z",
+		},
+		{
 			name:      "floating time is the user's local time",
 			dtstart:   "DTSTART:20260925T100000",
 			dtend:     "DTEND:20260925T110000",
