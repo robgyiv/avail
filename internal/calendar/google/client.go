@@ -153,7 +153,8 @@ func (p *Provider) ListEvents(ctx context.Context, start, end time.Time) ([]avai
 	result := make([]availability.Event, 0, len(events.Items))
 	for _, item := range events.Items {
 		if item.Start.DateTime == "" {
-			// Skip all-day events for now (they're handled differently)
+			// All-day events (a date with no time) deliberately don't block time:
+			// they're often birthdays or reminders. The engine skips them too.
 			continue
 		}
 

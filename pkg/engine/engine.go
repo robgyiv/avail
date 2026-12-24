@@ -65,7 +65,8 @@ func filterEventsForDay(events []availability.Event, day time.Time) []availabili
 
 	var dayEvents []availability.Event
 	for _, event := range events {
-		// Skip all-day events for now (they block the entire day)
+		// All-day events deliberately don't block time: they're often birthdays
+		// or reminders. To block a day, use a timed event covering work hours.
 		if event.AllDay {
 			continue
 		}
