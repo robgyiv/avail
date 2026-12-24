@@ -76,6 +76,12 @@ func handleHTTPError(statusCode int, bodyBytes []byte) error {
 		errorMsg = "bad request"
 	case http.StatusUnauthorized:
 		errorMsg = "unauthorized - invalid or expired API token"
+	case http.StatusForbidden:
+		errorMsg = "forbidden"
+	case http.StatusNotFound:
+		errorMsg = "not found"
+	case http.StatusConflict:
+		errorMsg = "conflict"
 	case http.StatusTooManyRequests:
 		errorMsg = "too many requests - please try again later"
 	case http.StatusInternalServerError:

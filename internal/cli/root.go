@@ -21,6 +21,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newShowCmd())
 	cmd.AddCommand(newCopyCmd())
 	cmd.AddCommand(newPushCmd())
+	cmd.AddCommand(newInvitationsCmd())
 
 	return cmd
 }
