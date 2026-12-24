@@ -142,7 +142,7 @@ func TestWindowsZonesLoad(t *testing.T) {
 // TestParseCalendar_HostileZones checks that zone definitions share the work limit.
 func TestParseCalendar_HostileZones(t *testing.T) {
 	var data strings.Builder
-	for i := range 20_000 {
+	for i := range 50_000 {
 		name := fmt.Sprintf("Zone %d", i)
 		data.WriteString(vtimezone(name, 0))
 		data.WriteString(vevent("DTSTART;TZID="+name+":20260302T090000", "DURATION:PT1H"))
@@ -152,10 +152,64 @@ func TestParseCalendar_HostileZones(t *testing.T) {
 	events, _ := parseRange(t, data.String(), "2026-03-01", "2026-03-03", time.UTC)
 	t.Logf("%d events in %v", len(events), time.Since(began))
 
-	if len(events) != 20_000 {
-		t.Errorf("got %d events, want all 20000 kept", len(events))
+	if len(events) != 50_000 {
+		t.Errorf("got %d events, want all of them kept", len(events))
 	}
 	if elapsed := time.Since(began); elapsed > 20*time.Second {
 		t.Errorf("took %v", elapsed)
+	}
+}
+
+func TestParseCalendar_UnknownZoneWarning(t *testing.T) {
+	loc := london(t)
+	timed := func(tzid, start string, extra ...string) string {
+		return vevent(append([]string{"UID:secret-uid", "SUMMARY:Secret title", "DTSTART;TZID=" + tzid + ":" + start, "DURATION:PT1H"}, extra...)...)
+	}
+	var many strings.Builder
+	for i := range 8 {
+		many.WriteString(timed(fmt.Sprintf("Zone %d", i), "20260316T090000"))
+	}
+
+	tests := []struct {
+		name string
+		data string
+		want []string // text the warning must contain; no warning if empty
+		not  []string
+	}{
+		{"names the zone and the one used instead", timed("Office", "20260316T090000"), []string{`"Office"`, "Europe/London"}, nil},
+		{"unreadable definition", timed("Office", "20260316T090000") + "BEGIN:VTIMEZONE\r\nTZID:Office\r\nEND:VTIMEZONE\r\n", []string{`"Office"`}, nil},
+		{"each zone is named once", timed("Office", "20260316T090000") + timed("Office", "20260317T090000") + timed("Annex", "20260317T090000"), []string{`: "Office", "Annex".`}, nil},
+		{"repeating event from years ago", timed("Office", "20200106T090000", "RRULE:FREQ=WEEKLY"), []string{`"Office"`}, nil},
+		{"just before the range, so perhaps really in it", timed("Office", "20260315T140000"), []string{`"Office"`}, nil},
+		{"just after the range, so perhaps really in it", timed("Office", "20260321T040000"), []string{`"Office"`}, nil},
+		{"repeat just after the range", timed("Office", "20260314T040000", "RRULE:FREQ=WEEKLY"), []string{`"Office"`}, nil},
+		{"long list is cut short", many.String(), []string{`"Zone 0"`, `"Zone 4"`, "3 more"}, []string{`"Zone 5"`}},
+		{"long name is cut short", timed(strings.Repeat("é", 500), "20260316T090000"), []string{strings.Repeat("é", 60) + `…"`}, []string{strings.Repeat("é", 61)}},
+		{"control characters are escaped", timed("Off\x1b[31mice\u202e", "20260316T090000"), []string{`"Off\x1b[31mice\u202e"`}, []string{"\x1b", "\u202e"}},
+
+		{"finished event", timed("Office", "20200106T090000"), nil, nil},
+		{"finished series", timed("Office", "20200106T090000", "RRULE:FREQ=WEEKLY;COUNT=3"), nil, nil},
+		{"all-day event", vevent("DTSTART;VALUE=DATE;TZID=Office:20260316"), nil, nil},
+		{"recognised zone", timed("GMT Standard Time", "20260316T090000"), nil, nil},
+		{"no zone", vevent("DTSTART:20260316T090000"), nil, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, warning := parseRange(t, tt.data, "2026-03-16", "2026-03-20", loc)
+			if len(tt.want) == 0 && warning != "" {
+				t.Errorf("unexpected warning %q", warning)
+			}
+			for _, text := range tt.want {
+				if !strings.Contains(warning, text) {
+					t.Errorf("warning %q doesn't contain %q", warning, text)
+				}
+			}
+			for _, text := range append(tt.not, "ecret") {
+				if strings.Contains(warning, text) {
+					t.Errorf("warning %q contains %q", warning, text)
+				}
+			}
+		})
 	}
 }

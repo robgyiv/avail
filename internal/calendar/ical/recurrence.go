@@ -19,6 +19,10 @@ const (
 	// occurrenceWork is the cost of producing an occurrence, which takes memory as
 	// well as time. With maxWork it caps a calendar at half a million of them.
 	occurrenceWork = 20
+
+	// zoneWork is the cost of looking up a time zone name, which can mean searching
+	// the disk. Each name is only looked up once.
+	zoneWork = 1000
 )
 
 // expander turns the VEVENT blocks of one calendar into occurrences.
@@ -36,7 +40,17 @@ type expander struct {
 
 	// incomplete counts the events that may be missing repeats.
 	incomplete int
+
+	// unknownZones names the zones that couldn't be found, for events in or near the
+	// range. near is set while expanding a block if it has such an event.
+	unknownZones []string
+	reported     map[string]bool // the same names, for quick lookup
+	near         bool
 }
+
+// zoneMargin is the most that reading an event in the wrong zone can move it: offsets
+// run from UTC-12 to UTC+14.
+const zoneMargin = 26 * time.Hour
 
 // newExpander indexes the changed occurrences in blocks. That takes a pass of its
 // own because a change can appear before the series it belongs to. data is the whole
@@ -47,6 +61,7 @@ func newExpander(data string, blocks []string, startRange, endRange time.Time) *
 		endRange:   endRange,
 		changes:    make(map[string]map[int64]int),
 		work:       maxWork,
+		reported:   make(map[string]bool),
 	}
 	x.zones = newZones(data, startRange.Location(), endRange, &x.work)
 
@@ -71,8 +86,33 @@ func newExpander(data string, blocks []string, startRange, endRange time.Time) *
 	return x
 }
 
-// expand returns the occurrences of a VEVENT block that overlap the range.
+// expand returns the occurrences of a VEVENT block that overlap the range, and notes
+// any zones it needed that couldn't be found.
 func (x *expander) expand(block string) []availability.Event {
+	x.near, x.zones.missing = false, nil
+	events := x.expandBlock(block)
+	if x.near {
+		for _, name := range x.zones.missing {
+			if !x.reported[name] {
+				x.reported[name] = true
+				x.unknownZones = append(x.unknownZones, name)
+			}
+		}
+	}
+	return events
+}
+
+// inRange reports whether an occurrence overlaps the range. It also sets near if the
+// occurrence might do so in another zone. All-day events don't block time, so their
+// zone doesn't matter.
+func (x *expander) inRange(start, end time.Time, allDay bool) bool {
+	if !allDay && overlaps(start, end, x.startRange.Add(-zoneMargin), x.endRange.Add(zoneMargin)) {
+		x.near = true
+	}
+	return overlaps(start, end, x.startRange, x.endRange)
+}
+
+func (x *expander) expandBlock(block string) []availability.Event {
 	if recurrenceID := findProperty(block, recurrenceIDPattern); recurrenceID != nil {
 		return x.expandChange(block, recurrenceID)
 	}
@@ -87,7 +127,7 @@ func (x *expander) expand(block string) []availability.Event {
 // single returns a block's own event, without any repeats.
 func (x *expander) single(block string) []availability.Event {
 	event, err := parseEvent(block, x.zones)
-	if err != nil || !overlaps(event.Start, event.End, x.startRange, x.endRange) {
+	if err != nil || !x.inRange(event.Start, event.End, event.AllDay) {
 		return nil // Skip invalid events and those outside the range
 	}
 	return []availability.Event{*event}
@@ -116,7 +156,7 @@ func (x *expander) expandSeries(block string) []availability.Event {
 	if err != nil {
 		return nil // Skip invalid events
 	}
-	if first.Start.After(x.endRange) && findProperty(block, rdatePattern) == nil {
+	if first.Start.After(x.endRange.Add(zoneMargin)) && findProperty(block, rdatePattern) == nil {
 		return nil // The whole series is still to come
 	}
 
@@ -133,7 +173,7 @@ func (x *expander) expandSeries(block string) []availability.Event {
 		if _, replaced := changed[key]; replaced || seen[key] || skip[key] {
 			return
 		}
-		if !overlaps(start, end, x.startRange, x.endRange) {
+		if !x.inRange(start, end, first.AllDay) {
 			return
 		}
 		seen[key] = true
@@ -161,15 +201,15 @@ func (x *expander) expandSeries(block string) []availability.Event {
 	}
 
 	// An occurrence that starts before the range can still overlap it. The extra
-	// day allows for days that aren't 24 hours long.
-	from := x.startRange.Add(-max(0, first.End.Sub(first.Start))).AddDate(0, 0, -1)
+	// days allow for zoneMargin, and for days that aren't 24 hours long.
+	from := x.startRange.Add(-max(0, first.End.Sub(first.Start))).AddDate(0, 0, -2)
 	for _, prop := range findProperties(block, rrulePattern) {
 		r, err := parseRule(prop.value, first)
 		if err != nil {
 			complete = false
 			continue
 		}
-		finished := r.each(first.Start, from, x.endRange, &x.work, func(start time.Time) {
+		finished := r.each(first.Start, from, x.endRange.Add(zoneMargin), &x.work, func(start time.Time) {
 			add(start, occurrenceEnd(start, first))
 		})
 		complete = complete && finished

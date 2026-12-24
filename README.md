@@ -405,6 +405,11 @@ supported:
 If `avail` can't fully read a repeating event, it prints a warning, because some of
 its repeats may show as free.
 
+#### Unrecognised time zones
+
+If an event in an `.ics` calendar uses a time zone `avail` doesn't recognise, it's read
+in your configured timezone, and a warning names the zone.
+
 #### JSON output
 
 Pass `--json` to print machine-readable output instead of the human-friendly

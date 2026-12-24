@@ -53,6 +53,11 @@ func ParseCalendar(icalData string, startRange, endRange time.Time) ([]availabil
 		fmt.Fprintf(os.Stderr, "⚠️  %d repeating event(s) in an .ics calendar couldn't be fully read. Some repeats may be missing, so busy times may show as free.\n", x.incomplete)
 	}
 
+	if len(x.unknownZones) > 0 {
+		fmt.Fprintf(os.Stderr, "⚠️  An .ics calendar uses time zones avail doesn't recognise: %s. Events in them were read as %s time, so they may block the wrong hours.\n",
+			describeZones(x.unknownZones), startRange.Location())
+	}
+
 	return events, nil
 }
 

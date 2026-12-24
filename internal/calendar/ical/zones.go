@@ -20,9 +20,12 @@ type zones struct {
 	defaultLoc *time.Location
 
 	definitions map[string]string         // VTIMEZONE blocks by TZID
-	built       map[string]*time.Location // zones read from them so far
+	found       map[string]*time.Location // results so far; nil if a name can't be found
 	until       time.Time                 // how far ahead they need to reach
 	work        *int                      // what remains of the calendar's maxWork
+
+	// missing lists the names that couldn't be found since it was last cleared.
+	missing []string
 }
 
 var (
@@ -40,7 +43,7 @@ func newZones(data string, defaultLoc *time.Location, until time.Time, work *int
 	z := &zones{
 		defaultLoc:  defaultLoc,
 		definitions: make(map[string]string),
-		built:       make(map[string]*time.Location),
+		found:       make(map[string]*time.Location),
 		until:       until,
 		work:        work,
 	}
@@ -62,21 +65,40 @@ func (z *zones) location(tzid string) *time.Location {
 	if tzid == "" {
 		return z.defaultLoc
 	}
-	if loc := namedLocation(tzid); loc != nil {
-		return loc
-	}
-	if loc, found := z.built[tzid]; found {
-		return loc
-	}
-
-	loc := z.defaultLoc
-	if definition, found := z.definitions[tzid]; found {
-		if defined, err := z.build(definition); err == nil {
-			loc = defined
+	loc, tried := z.found[tzid]
+	if !tried {
+		if *z.work -= zoneWork; *z.work > 0 {
+			loc = namedLocation(tzid)
+			if definition, defined := z.definitions[tzid]; loc == nil && defined {
+				loc, _ = z.build(definition) // nil if it can't be read
+			}
 		}
+		z.found[tzid] = loc
 	}
-	z.built[tzid] = loc
+	if loc == nil {
+		z.missing = append(z.missing, tzid)
+		return z.defaultLoc
+	}
 	return loc
+}
+
+// describeZones lists zone names for a warning. They can come from anyone's calendar,
+// so it limits their length and escapes anything that could disrupt a terminal.
+func describeZones(names []string) string {
+	const maxNames, maxLength = 5, 60
+
+	var quoted []string
+	for _, name := range names[:min(len(names), maxNames)] {
+		if runes := []rune(name); len(runes) > maxLength {
+			name = string(runes[:maxLength]) + "…"
+		}
+		quoted = append(quoted, strconv.Quote(name))
+	}
+	list := strings.Join(quoted, ", ")
+	if extra := len(names) - maxNames; extra > 0 {
+		list += fmt.Sprintf(" and %d more", extra)
+	}
+	return list
 }
 
 // namedLocation returns the location for a well-known zone name, or nil.
