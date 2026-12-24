@@ -8,8 +8,8 @@
 // through RECURRENCE-ID.
 //
 // The parser is deliberately small rather than a full RFC 5545 implementation. It
-// does not handle VTIMEZONE definitions, rules that repeat within a day,
-// BYYEARDAY, BYWEEKNO, or changes to "this and all later" occurrences. When it
+// does not handle rules that repeat within a day, BYYEARDAY, BYWEEKNO, or changes to
+// "this and all later" occurrences. When it
 // can't read part of a repeating event it says so on stderr, because the missing
 // repeats would otherwise look like free time.
 package ical
@@ -34,13 +34,14 @@ import (
 func ParseCalendar(icalData string, startRange, endRange time.Time) ([]availability.Event, error) {
 	// Simple iCalendar parser - looks for VEVENT blocks
 	// A more robust implementation would use a proper iCalendar library
-	blocks := veventPattern.FindAllString(unfoldLines(icalData), -1)
+	data := unfoldLines(icalData)
+	blocks := veventPattern.FindAllString(data, -1)
 	for i, block := range blocks {
 		// Alarms can carry their own UID and DURATION, which aren't the event's.
 		blocks[i] = valarmPattern.ReplaceAllString(block, "")
 	}
 
-	x := newExpander(blocks, startRange, endRange)
+	x := newExpander(data, blocks, startRange, endRange)
 
 	var events []availability.Event
 	for _, block := range blocks {
@@ -50,6 +51,11 @@ func ParseCalendar(icalData string, startRange, endRange time.Time) ([]availabil
 	if x.incomplete > 0 {
 		// Never include event details here: this may end up in logs.
 		fmt.Fprintf(os.Stderr, "⚠️  %d repeating event(s) in an .ics calendar couldn't be fully read. Some repeats may be missing, so busy times may show as free.\n", x.incomplete)
+	}
+
+	if len(x.unknownZones) > 0 {
+		fmt.Fprintf(os.Stderr, "⚠️  An .ics calendar uses time zones avail doesn't recognise: %s. Events in them were read as %s time, so they may block the wrong hours.\n",
+			describeZones(x.unknownZones), startRange.Location())
 	}
 
 	return events, nil
@@ -113,14 +119,27 @@ func findProperties(veventData string, pattern *regexp.Regexp) []*icalProperty {
 	return props
 }
 
+// misplacedValue matches a date that follows the rest of a time zone name.
+var misplacedValue = regexp.MustCompile(`^(.*):(\d{8}(?:[T,/].*)?)$`)
+
 // newProperty builds a property from a propertyPattern match.
 func newProperty(match []string) *icalProperty {
-	prop := &icalProperty{
-		params: make(map[string]string),
-		value:  strings.TrimSpace(match[2]),
+	params, value := match[1], strings.TrimSpace(match[2])
+
+	// Some clients don't quote a TZID that contains a colon, so the value seems to
+	// start partway through the name. It really starts at the date.
+	if strings.Contains(strings.ToUpper(params), ";TZID=") {
+		if split := misplacedValue.FindStringSubmatch(value); split != nil {
+			params, value = params+":"+split[1], split[2]
+		}
 	}
 
-	for _, param := range strings.Split(strings.TrimPrefix(match[1], ";"), ";") {
+	prop := &icalProperty{
+		params: make(map[string]string),
+		value:  value,
+	}
+
+	for _, param := range strings.Split(strings.TrimPrefix(params, ";"), ";") {
 		key, value, found := strings.Cut(param, "=")
 		if !found {
 			continue
@@ -132,61 +151,14 @@ func newProperty(match []string) *icalProperty {
 	return prop
 }
 
-// resolveLocation returns the location named by a TZID parameter, falling back to
-// defaultLoc when the parameter is absent or names a zone that cannot be loaded.
-// Outlook, for example, emits Windows zone names such as "AUS Eastern Standard
-// Time"; falling back to the user's own zone keeps the event (and the busy time it
-// represents) rather than dropping it.
-func resolveLocation(tzid string, defaultLoc *time.Location) *time.Location {
-	if defaultLoc == nil {
-		defaultLoc = time.UTC
-	}
-	if tzid == "" {
-		return defaultLoc
-	}
-
-	if loc, err := time.LoadLocation(tzid); err == nil {
-		return loc
-	}
-
-	// Some clients prefix the IANA name, either with a leading "/" for global ids
-	// or with a vendor path like "/mozilla.org/20050126_1/Europe/Berlin".
-	trimmed := strings.Trim(tzid, "/")
-	if loc, err := time.LoadLocation(trimmed); err == nil {
-		return loc
-	}
-	if segments := strings.Split(trimmed, "/"); len(segments) > 2 {
-		suffix := strings.Join(segments[len(segments)-2:], "/")
-		if loc, err := time.LoadLocation(suffix); err == nil {
-			return loc
-		}
-	}
-
-	return defaultLoc
-}
-
-// parseVEvent parses a single VEVENT block, ignoring any recurrence. It returns nil
-// if the event falls outside [startRange, endRange].
-func parseVEvent(veventData string, startRange, endRange time.Time) (*availability.Event, error) {
-	// Per RFC 5545 a value without a zone is local to whoever reads the calendar,
-	// which here means the timezone the user configured.
-	event, err := parseEvent(veventData, startRange.Location())
-	if err != nil {
-		return nil, err
-	}
-	if !overlaps(event.Start, event.End, startRange, endRange) {
-		return nil, nil // Event outside range
-	}
-	return event, nil
-}
-
 // overlaps reports whether an event touches [startRange, endRange].
 func overlaps(start, end, startRange, endRange time.Time) bool {
 	return !start.After(endRange) && !end.Before(startRange)
 }
 
-// parseEvent parses a single VEVENT block, wherever it falls in time.
-func parseEvent(veventData string, defaultLoc *time.Location) (*availability.Event, error) {
+// parseEvent parses a single VEVENT block, wherever it falls in time and ignoring any
+// recurrence.
+func parseEvent(veventData string, tz *zones) (*availability.Event, error) {
 	event := &availability.Event{}
 
 	dtstart := findProperty(veventData, dtstartPattern)
@@ -194,7 +166,7 @@ func parseEvent(veventData string, defaultLoc *time.Location) (*availability.Eve
 		return nil, fmt.Errorf("missing DTSTART")
 	}
 
-	startTime, err := parseICalDateTime(dtstart.value, resolveLocation(dtstart.params["TZID"], defaultLoc))
+	startTime, err := parseICalDateTime(dtstart.value, tz.location(dtstart.params["TZID"]))
 	if err != nil {
 		return nil, fmt.Errorf("invalid DTSTART: %w (value: %s)", err, dtstart.value)
 	}
@@ -207,7 +179,7 @@ func parseEvent(veventData string, defaultLoc *time.Location) (*availability.Eve
 
 	// Extract DTEND or DURATION
 	if dtend := findProperty(veventData, dtendPattern); dtend != nil {
-		endTime, err := parseICalDateTime(dtend.value, resolveLocation(dtend.params["TZID"], defaultLoc))
+		endTime, err := parseICalDateTime(dtend.value, tz.location(dtend.params["TZID"]))
 		if err == nil {
 			event.End = endTime
 		}

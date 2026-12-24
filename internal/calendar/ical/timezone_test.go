@@ -3,7 +3,24 @@ package ical
 import (
 	"testing"
 	"time"
+
+	"github.com/robgyiv/avail/pkg/availability"
 )
+
+// testZones returns the zones of a calendar that defines none of its own.
+func testZones(loc *time.Location) *zones {
+	work := maxWork
+	return newZones("", loc, time.Time{}, &work)
+}
+
+// parseVEvent parses one VEVENT block, returning nil if it's outside the range.
+func parseVEvent(block string, start, end time.Time) (*availability.Event, error) {
+	event, err := parseEvent(block, testZones(start.Location()))
+	if err != nil || !overlaps(event.Start, event.End, start, end) {
+		return nil, err
+	}
+	return event, nil
+}
 
 // melbourne is the "user's configured timezone" for these tests: a zone with a
 // large, non-zero offset, so a dropped TZID shows up as a wrong instant rather
@@ -61,7 +78,7 @@ func TestParseVEvent_Timezones(t *testing.T) {
 			wantEnd:   "2026-09-25T09:00:00Z",
 		},
 		{
-			name:      "unloadable TZID falls back to the user's zone",
+			name:      "Windows zone name",
 			dtstart:   "DTSTART;TZID=AUS Eastern Standard Time:20260925T100000",
 			dtend:     "DTEND;TZID=AUS Eastern Standard Time:20260925T110000",
 			wantStart: "2026-09-25T00:00:00Z",
@@ -194,8 +211,8 @@ func TestParseVEvent_DateTimeValueIsNotAllDay(t *testing.T) {
 	}
 }
 
-// TestResolveLocation covers the TZID spellings calendar clients emit.
-func TestResolveLocation(t *testing.T) {
+// TestZonesLocation covers the TZID spellings calendar clients emit.
+func TestZonesLocation(t *testing.T) {
 	loc := melbourne(t)
 
 	tests := []struct {
@@ -207,16 +224,16 @@ func TestResolveLocation(t *testing.T) {
 		{name: "IANA name", tzid: "Europe/Berlin", wantName: "Europe/Berlin"},
 		{name: "global id with leading slash", tzid: "/Europe/Berlin", wantName: "Europe/Berlin"},
 		{name: "vendor prefix", tzid: "/mozilla.org/20050126_1/Europe/Berlin", wantName: "Europe/Berlin"},
-		{name: "windows name falls back", tzid: "AUS Eastern Standard Time", wantName: "Australia/Melbourne"},
+		{name: "windows name", tzid: "AUS Eastern Standard Time", wantName: "Australia/Sydney"},
 		{name: "nonsense falls back", tzid: "Not/A/Zone", wantName: "Australia/Melbourne"},
 		{name: "UTC", tzid: "UTC", wantName: "UTC"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := resolveLocation(tt.tzid, loc)
+			got := testZones(loc).location(tt.tzid)
 			if got.String() != tt.wantName {
-				t.Errorf("resolveLocation(%q) = %s, want %s", tt.tzid, got, tt.wantName)
+				t.Errorf("location(%q) = %s, want %s", tt.tzid, got, tt.wantName)
 			}
 		})
 	}
