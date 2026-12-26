@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -123,13 +124,9 @@ func TestProvider_ListEvents_EmptyFile(t *testing.T) {
 		t.Fatalf("Authenticate() failed: %v", err)
 	}
 
-	events, err := provider.ListEvents(context.Background(), time.Now(), time.Now().Add(24*time.Hour))
-	if err != nil {
-		t.Errorf("ListEvents() error = %v, expected no error for empty file", err)
-	}
-	// ListEvents may return nil for empty file (no events found)
-	if events != nil && len(events) != 0 {
-		t.Errorf("ListEvents() returned %d events, want 0 or nil", len(events))
+	// An empty file isn't a calendar, so it must not read as "no events".
+	if _, err := provider.ListEvents(context.Background(), time.Now(), time.Now().Add(24*time.Hour)); err == nil {
+		t.Error("ListEvents() should error for an empty file")
 	}
 }
 
@@ -139,5 +136,24 @@ func TestProvider_LoadToken(t *testing.T) {
 	err := provider.LoadToken(context.Background())
 	if err == nil {
 		t.Error("LoadToken() should return error for local provider")
+	}
+}
+
+func TestProvider_TildeExpansionAndMissingFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := NewProviderFromPath("~/cal.ics")
+	if want := filepath.Join(home, "cal.ics"); p.icsFilePath != want {
+		t.Fatalf("path = %q, want %q", p.icsFilePath, want)
+	}
+	_, err := p.ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour))
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("want clear not-found error, got %v", err)
+	}
+	if err := os.WriteFile(p.icsFilePath, []byte("<html>login</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour)); err == nil {
+		t.Error("non-iCalendar file should error")
 	}
 }

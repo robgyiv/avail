@@ -688,3 +688,36 @@ func TestCalculateAvailability_AllDayEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestCalculateAvailability_DST_Europe_London(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	wh := availability.WorkHours{Start: 9 * time.Hour, End: 17 * time.Hour}
+	// Clocks went forward on Sun 29 Mar 2026 and back on Sun 25 Oct 2026.
+	for _, tc := range []struct {
+		name string
+		from time.Time
+	}{
+		{"spring forward", time.Date(2026, 3, 27, 0, 0, 0, 0, loc)},
+		{"fall back", time.Date(2026, 10, 23, 0, 0, 0, 0, loc)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := CalculateAvailability(nil, tc.from, tc.from.AddDate(0, 0, 5), wh, time.Hour, 0)
+			if len(blocks) != 5 {
+				t.Fatalf("want 5 days, got %d: %v", len(blocks), blocks)
+			}
+			for i, b := range blocks {
+				day := tc.from.AddDate(0, 0, i)
+				y, m, d := day.Date()
+				if want := time.Date(y, m, d, 9, 0, 0, 0, loc); !b.Start.Equal(want) {
+					t.Errorf("day %d start = %v, want %v", i, b.Start, want)
+				}
+				if want := time.Date(y, m, d, 17, 0, 0, 0, loc); !b.End.Equal(want) {
+					t.Errorf("day %d end = %v, want %v", i, b.End, want)
+				}
+			}
+		})
+	}
+}

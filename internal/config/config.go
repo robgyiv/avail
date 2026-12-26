@@ -1,8 +1,11 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -51,17 +54,12 @@ func (c *Config) WorkHours() (availability.WorkHours, error) {
 
 // parseTime parses a time string in HH:MM format and returns a Duration.
 func parseTime(s string) (time.Duration, error) {
-	var h, m int
-	_, err := fmt.Sscanf(s, "%d:%d", &h, &m)
+	t, err := time.Parse("15:04", s)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("invalid time %q (want HH:MM, e.g. 09:00)", s)
 	}
 
-	if h < 0 || h > 23 || m < 0 || m > 59 {
-		return 0, fmt.Errorf("invalid time: %s", s)
-	}
-
-	return time.Duration(h)*time.Hour + time.Duration(m)*time.Minute, nil
+	return time.Duration(t.Hour())*time.Hour + time.Duration(t.Minute())*time.Minute, nil
 }
 
 // configTOML is an intermediate struct for TOML unmarshaling that handles duration strings.
@@ -78,8 +76,31 @@ type configTOML struct {
 	Calendars       []Calendar `toml:"calendars"`
 }
 
-// Load reads and parses the config file.
-// If the file doesn't exist, it returns the default config.
+// ErrNotConfigured is returned by LoadDefaultPath when no config file exists yet.
+var ErrNotConfigured = errors.New(`avail isn't set up yet. Run "avail init" to connect a calendar.`)
+
+// DetectTimezone returns the system's IANA time zone name: the TZ environment
+// variable, then the /etc/localtime symlink target, then "UTC".
+func DetectTimezone() string {
+	if tz := os.Getenv("TZ"); tz != "" && tz != "Local" {
+		tz = strings.TrimPrefix(tz, ":")
+		if _, err := time.LoadLocation(tz); err == nil {
+			return tz
+		}
+	}
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if i := strings.LastIndex(target, "zoneinfo/"); i >= 0 {
+			name := target[i+len("zoneinfo/"):]
+			if _, err := time.LoadLocation(name); err == nil && name != "" {
+				return name
+			}
+		}
+	}
+	return "UTC"
+}
+
+// Load reads, parses, defaults and validates the config file at path.
+// If the file doesn't exist, it returns the default config (without calendars).
 func Load(path string) (*Config, error) {
 	data, err := readFile(path)
 	if err != nil {
@@ -90,8 +111,18 @@ func Load(path string) (*Config, error) {
 	}
 
 	var cfgTOML configTOML
-	if err := toml.Unmarshal(data, &cfgTOML); err != nil {
-		return nil, fmt.Errorf("failed to parse config: %w", err)
+	dec := toml.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfgTOML); err != nil {
+		var strict *toml.StrictMissingError
+		if errors.As(err, &strict) && len(strict.Errors) > 0 {
+			var keys []string
+			for _, e := range strict.Errors {
+				keys = append(keys, fmt.Sprintf("%q", strings.Join(e.Key(), ".")))
+			}
+			return nil, fmt.Errorf("%s: unknown config key %s", path, strings.Join(keys, ", "))
+		}
+		return nil, fmt.Errorf("%s: failed to parse config: %w", path, err)
 	}
 
 	cfg := &Config{
@@ -106,31 +137,32 @@ func Load(path string) (*Config, error) {
 	}
 
 	// Parse durations from string format (e.g., "30m", "15m")
+	cfg.MeetingDuration = 30 * time.Minute
 	if cfgTOML.MeetingDuration != "" {
-		duration, err := time.ParseDuration(cfgTOML.MeetingDuration)
+		d, err := time.ParseDuration(cfgTOML.MeetingDuration)
 		if err != nil {
-			return nil, fmt.Errorf("invalid meeting_duration: %w", err)
+			return nil, fmt.Errorf("%s: invalid meeting_duration %q: %w", path, cfgTOML.MeetingDuration, err)
 		}
-		cfg.MeetingDuration = duration
+		cfg.MeetingDuration = d
 	}
-
+	// An explicit buffer_duration = "0m" is honoured; only an omitted key defaults.
+	cfg.BufferDuration = 15 * time.Minute
 	if cfgTOML.BufferDuration != "" {
-		duration, err := time.ParseDuration(cfgTOML.BufferDuration)
+		d, err := time.ParseDuration(cfgTOML.BufferDuration)
 		if err != nil {
-			return nil, fmt.Errorf("invalid buffer_duration: %w", err)
+			return nil, fmt.Errorf("%s: invalid buffer_duration %q: %w", path, cfgTOML.BufferDuration, err)
 		}
-		cfg.BufferDuration = duration
+		cfg.BufferDuration = d
 	}
 
-	// Apply defaults if not set
-	if cfg.MeetingDuration == 0 {
-		cfg.MeetingDuration = 30 * time.Minute
-	}
-	if cfg.BufferDuration == 0 {
-		cfg.BufferDuration = 10 * time.Minute
-	}
 	if cfg.Timezone == "" {
-		cfg.Timezone = "UTC"
+		cfg.Timezone = DetectTimezone()
+	}
+	if cfg.WorkHoursStart == "" {
+		cfg.WorkHoursStart = "09:00"
+	}
+	if cfg.WorkHoursEnd == "" {
+		cfg.WorkHoursEnd = "17:00"
 	}
 	if cfg.WeekStart == 0 {
 		cfg.WeekStart = 1 // Monday
@@ -148,37 +180,47 @@ func Load(path string) (*Config, error) {
 		cfg.NumDaysAhead = 5
 	}
 
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+
 	return cfg, nil
 }
 
-// LoadOrCreate loads the config from the default path, creating it if it doesn't exist.
-func LoadOrCreate() (*Config, error) {
+// LoadDefaultPath loads the config from the default path. It returns
+// ErrNotConfigured if there is no config file yet, and never writes anything.
+func LoadDefaultPath() (*Config, error) {
 	configPath, err := ConfigPath()
 	if err != nil {
 		return nil, err
 	}
-
+	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+		return nil, ErrNotConfigured
+	}
 	cfg, err := Load(configPath)
 	if err != nil {
 		return nil, err
 	}
-
-	// If config file doesn't exist, create it with defaults
-	if _, err := os.Stat(configPath); os.IsNotExist(err) {
-		if err := EnsureConfigDir(); err != nil {
-			return nil, fmt.Errorf("failed to create config directory: %w", err)
-		}
-
-		if err := cfg.Save(configPath); err != nil {
-			return nil, fmt.Errorf("failed to save default config: %w", err)
-		}
+	if len(cfg.Calendars) == 0 {
+		return nil, fmt.Errorf("%s: no calendars configured; add a [[calendars]] section or run \"avail init --force\"", configPath)
 	}
-
 	return cfg, nil
 }
 
-// Validate checks that the config values are valid.
+// Validate checks that the config values are valid, including that at least
+// one calendar is configured.
 func (c *Config) Validate() error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	if len(c.Calendars) == 0 {
+		return fmt.Errorf("at least one calendar must be configured in [[calendars]] section")
+	}
+	return nil
+}
+
+// validate checks everything except that calendars are present.
+func (c *Config) validate() error {
 	if c.Timezone == "" {
 		return fmt.Errorf("timezone is required")
 	}
@@ -206,11 +248,11 @@ func (c *Config) Validate() error {
 	}
 
 	if c.NumDaysAhead < 0 {
-		return fmt.Errorf("num_days_ahead must be positive")
+		return fmt.Errorf("num_days_ahead must not be negative")
 	}
 
-	if len(c.Calendars) == 0 {
-		return fmt.Errorf("at least one calendar must be configured in [[calendars]] section")
+	if _, err := time.LoadLocation(c.Timezone); err != nil {
+		return fmt.Errorf("timezone %q is not a valid IANA time zone (e.g. Europe/London)", c.Timezone)
 	}
 
 	for i, cal := range c.Calendars {
@@ -233,9 +275,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	_, err := c.WorkHours()
+	wh, err := c.WorkHours()
 	if err != nil {
 		return err
+	}
+	if wh.End <= wh.Start {
+		return fmt.Errorf("work_hours_end (%s) must be after work_hours_start (%s)", c.WorkHoursEnd, c.WorkHoursStart)
 	}
 
 	return nil
@@ -279,10 +324,10 @@ func (c *Config) Save(path string) error {
 	return writeFile(path, data)
 }
 
-// Default returns a default configuration.
+// Default returns a default configuration with no calendars.
 func Default() *Config {
 	return &Config{
-		Timezone:        "UTC",
+		Timezone:        DetectTimezone(),
 		MeetingDuration: 30 * time.Minute,
 		BufferDuration:  15 * time.Minute,
 		WorkHoursStart:  "09:00",
@@ -291,12 +336,6 @@ func Default() *Config {
 		WeekStart:       1,
 		WeekEnd:         5,
 		NumDaysAhead:    5,
-		Calendars: []Calendar{
-			{
-				Provider:   "google",
-				CalendarID: "primary",
-			},
-		},
 	}
 }
 
@@ -308,4 +347,24 @@ func readFile(path string) ([]byte, error) {
 // writeFile writes data to a file.
 func writeFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0600)
+}
+
+// NormalizeClock validates an HH:MM time and returns it zero-padded ("9:00" -> "09:00").
+func NormalizeClock(s string) (string, error) {
+	d, err := parseTime(strings.TrimSpace(s))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%02d:%02d", int(d.Hours()), int(d.Minutes())%60), nil
+}
+
+// ValidateTimezone checks that name is an IANA zone such as Europe/London.
+func ValidateTimezone(name string) error {
+	if name == "" || name == "Local" {
+		return fmt.Errorf("timezone %q is not a valid IANA time zone (e.g. Europe/London)", name)
+	}
+	if _, err := time.LoadLocation(name); err != nil {
+		return fmt.Errorf("timezone %q is not a valid IANA time zone (e.g. Europe/London)", name)
+	}
+	return nil
 }

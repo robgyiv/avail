@@ -3,7 +3,9 @@ package aggregate
 import (
 	"context"
 	"fmt"
+	neturl "net/url"
 	"os"
+	"strings"
 	"time"
 
 	cal "github.com/robgyiv/avail/internal/calendar"
@@ -19,12 +21,14 @@ import (
 // the union of all busy times as busy (conservative approach).
 type Provider struct {
 	providers []cal.Provider
+	labels    []string // description of each provider, for errors
 	warnings  []string
 }
 
 // NewProvider creates a new aggregate provider from calendar configurations.
 // It initializes all configured calendars and loads their credentials if needed.
-// If a calendar fails to load, a warning is recorded but execution continues.
+// It fails closed: if any calendar can't be loaded, it returns an error naming
+// each one, because silently dropping a calendar would show busy time as free.
 func NewProvider(calendars []config.Calendar) (*Provider, error) {
 	if len(calendars) == 0 {
 		return nil, fmt.Errorf("no calendars configured")
@@ -34,40 +38,82 @@ func NewProvider(calendars []config.Calendar) (*Provider, error) {
 		providers: make([]cal.Provider, 0, len(calendars)),
 		warnings:  make([]string, 0),
 	}
+	var failures []string
 
 	for i, calCfg := range calendars {
-		provider, err := createProvider(calCfg)
+		provider, err := loadProvider(calCfg)
 		if err != nil {
-			// Record warning but continue processing other calendars
-			p.warnings = append(p.warnings, fmt.Sprintf("Calendar %d (%s): %v", i+1, calCfg.Provider, err))
+			failures = append(failures, describeFailure(i, calCfg, err))
 			continue
 		}
-
-		// For providers that need authentication (google, network), load credentials
-		if calCfg.Provider != "local" {
-			if !provider.IsAuthenticated() {
-				// Try to load token
-				if loadable, ok := provider.(interface{ LoadToken(context.Context) error }); ok {
-					ctx := context.Background()
-					if err := loadable.LoadToken(ctx); err != nil {
-						p.warnings = append(p.warnings, fmt.Sprintf("Calendar %d (%s): authentication failed: %v", i+1, calCfg.Provider, err))
-						continue
-					}
-				} else {
-					p.warnings = append(p.warnings, fmt.Sprintf("Calendar %d (%s): not authenticated", i+1, calCfg.Provider))
-					continue
-				}
-			}
-		}
-
 		p.providers = append(p.providers, provider)
+		p.labels = append(p.labels, describeCalendar(i, calCfg))
 	}
 
-	if len(p.providers) == 0 {
-		return nil, fmt.Errorf("no calendars could be loaded")
+	if len(failures) > 0 {
+		return nil, failureError("couldn't load", failures)
 	}
-
 	return p, nil
+}
+
+// loadProvider creates a provider and loads its credentials if it needs any.
+func loadProvider(calCfg config.Calendar) (cal.Provider, error) {
+	provider, err := createProvider(calCfg)
+	if err != nil {
+		return nil, err
+	}
+	if checker, ok := provider.(interface{ Check() error }); ok {
+		if err := checker.Check(); err != nil {
+			return nil, err
+		}
+	}
+	// For providers that need authentication (google), load credentials
+	if calCfg.Provider != "local" && !provider.IsAuthenticated() {
+		loadable, ok := provider.(interface{ LoadToken(context.Context) error })
+		if !ok {
+			return nil, fmt.Errorf("not authenticated; run `avail auth`")
+		}
+		if err := loadable.LoadToken(context.Background()); err != nil {
+			return nil, err
+		}
+	}
+	return provider, nil
+}
+
+// describeCalendar names a calendar by its position in the config and where it is,
+// without secrets: URLs are reduced to their host.
+func describeCalendar(i int, calCfg config.Calendar) string {
+	var where string
+	switch calCfg.Provider {
+	case "local":
+		where = calCfg.Path
+	case "network":
+		if u, err := neturl.Parse(calCfg.URL); err == nil && u.Host != "" {
+			where = u.Host
+		}
+	case "google":
+		where = calCfg.CalendarID
+		if where == "" {
+			where = "primary"
+		}
+	}
+	if where == "" {
+		return fmt.Sprintf("calendar %d (%s)", i+1, calCfg.Provider)
+	}
+	return fmt.Sprintf("calendar %d (%s: %s)", i+1, calCfg.Provider, where)
+}
+
+func describeFailure(i int, calCfg config.Calendar, err error) string {
+	return fmt.Sprintf("%s: %v", describeCalendar(i, calCfg), err)
+}
+
+func failureError(verb string, failures []string) error {
+	noun := "a calendar"
+	if len(failures) > 1 {
+		noun = fmt.Sprintf("%d calendars", len(failures))
+	}
+	return fmt.Errorf("%s %s, so your free time can't be worked out reliably:\n  - %s",
+		verb, noun, strings.Join(failures, "\n  - "))
 }
 
 // createProvider creates a single calendar provider based on configuration.
@@ -96,20 +142,24 @@ func createProvider(calCfg config.Calendar) (cal.Provider, error) {
 }
 
 // ListEvents fetches events from all configured calendars and merges them.
-// Returns the union of all events from all calendars. If any calendar fails,
-// it's skipped but other calendars are still processed.
+// If any calendar fails, it returns an error naming every failure rather than
+// partial results, which would show busy time as free.
 func (p *Provider) ListEvents(ctx context.Context, start, end time.Time) ([]availability.Event, error) {
 	allEvents := make([]availability.Event, 0)
+	var failures []string
 
 	for i, provider := range p.providers {
 		events, err := provider.ListEvents(ctx, start, end)
 		if err != nil {
-			p.warnings = append(p.warnings, fmt.Sprintf("Failed to fetch events from calendar %d: %v", i+1, err))
+			failures = append(failures, fmt.Sprintf("%s: %v", p.labels[i], err))
 			continue
 		}
 		allEvents = append(allEvents, events...)
 	}
 
+	if len(failures) > 0 {
+		return nil, failureError("couldn't read", failures)
+	}
 	return allEvents, nil
 }
 

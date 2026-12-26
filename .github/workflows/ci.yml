@@ -8,6 +8,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Lint
@@ -54,3 +57,32 @@ jobs:
 
       - name: Run tests
         run: go test ./...
+
+      - name: Vet
+        run: go vet ./...
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Cross-compile
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for goos in darwin linux windows; do
+            for goarch in amd64 arm64; do
+              echo "Building ${goos}/${goarch}"
+              GOOS="$goos" GOARCH="$goarch" go build -o /dev/null ./cmd/avail
+            done
+          done
