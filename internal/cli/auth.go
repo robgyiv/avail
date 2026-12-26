@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -11,112 +12,63 @@ import (
 	"github.com/robgyiv/avail/internal/config"
 )
 
+// googleSignIn runs the Google OAuth flow. It is swapped out in tests.
+var googleSignIn = func(ctx context.Context) error {
+	return googlecal.NewProvider().Authenticate(ctx)
+}
+
 // newAuthCmd creates the auth command.
 func newAuthCmd() *cobra.Command {
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "auth",
-		Short: "Authenticate with calendar provider(s)",
-		Long: `Authenticate with your configured calendar provider(s).
+		Short: "Sign in to Google Calendar (if you use it)",
+		Long: `Signs in to Google Calendar once, in your browser. The token is stored in your
+system keyring and shared by every Google calendar in your config.
 
-Credentials are stored securely in your system keyring.
+Calendar links and local .ics files need no sign-in.
 
-Configure your calendars in ~/.config/avail/config.toml:
-  [[calendars]]
-  provider = "google"
-  calendar_id = "primary"  # or email address for other calendars
-  
-  [[calendars]]
-  provider = "network"
-  url = "https://example.com/calendar.ics"`,
-		RunE: runAuth,
+Google sign-in needs an OAuth client of type "Desktop app", created at
+https://console.cloud.google.com/apis/credentials. Export its credentials as
+GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET before running this command.`,
+		Example: "  avail auth",
+		Args:    noArgs,
+		RunE:    runAuth,
 	}
-
-	return cmd
 }
 
 func runAuth(cmd *cobra.Command, args []string) error {
-	ctx := context.Background()
-
-	// Load config
-	cfg, err := config.LoadOrCreate()
+	cfg, err := config.LoadDefaultPath()
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return err
 	}
+	out := cmd.OutOrStdout()
 
-	if len(cfg.Calendars) == 0 {
-		return fmt.Errorf("no calendars configured\n\nConfigure calendars in ~/.config/avail/config.toml:\n  [[calendars]]\n  provider = \"google\"\n  calendar_id = \"primary\"")
-	}
-
-	// Authenticate each calendar that requires it
-	googleCalsCount := 0
-	authSuccess := 0
-	authFailed := 0
-
-	for i, calCfg := range cfg.Calendars {
-		switch calCfg.Provider {
+	google := 0
+	for i, c := range cfg.Calendars {
+		switch c.Provider {
 		case "google":
-			googleCalsCount++
-			provider := googlecal.NewProvider()
-			if calCfg.CalendarID != "" {
-				provider.SetCalendarID(calCfg.CalendarID)
-			}
-
-			// Only show Google OAuth prompt once per auth session
-			if googleCalsCount == 1 {
-				// Get OAuth credentials from environment
-				clientID := os.Getenv("GOOGLE_CLIENT_ID")
-				clientSecret := os.Getenv("GOOGLE_CLIENT_SECRET")
-
-				if clientID == "" || clientSecret == "" {
-					fmt.Fprintf(os.Stderr, "Error: OAuth credentials not found.\n\n")
-					fmt.Fprintf(os.Stderr, "Please set the following environment variables:\n")
-					fmt.Fprintf(os.Stderr, "  export GOOGLE_CLIENT_ID=\"your-client-id\"\n")
-					fmt.Fprintf(os.Stderr, "  export GOOGLE_CLIENT_SECRET=\"your-client-secret\"\n\n")
-					fmt.Fprintf(os.Stderr, "To get OAuth credentials:\n")
-					fmt.Fprintf(os.Stderr, "1. Go to https://console.cloud.google.com/apis/credentials\n")
-					fmt.Fprintf(os.Stderr, "2. Create OAuth 2.0 Client ID (Application type: Desktop app)\n")
-					fmt.Fprintf(os.Stderr, "3. Add http://localhost/callback as an authorized redirect URI\n\n")
-					authFailed++
-					continue
-				}
-			}
-
-			if err := provider.Authenticate(ctx); err != nil {
-				fmt.Fprintf(os.Stderr, "⚠️  Calendar %d (%s): authentication failed: %v\n", i+1, calCfg.Provider, err)
-				authFailed++
-				continue
-			}
-
-			calIDDisplay := calCfg.CalendarID
-			if calIDDisplay == "" {
-				calIDDisplay = "primary"
-			}
-			fmt.Printf("✓ Google Calendar authenticated (calendar_id: %s)\n", calIDDisplay)
-			authSuccess++
-
+			google++
 		case "network":
-			// Network calendars don't require authentication
-			fmt.Printf("✓ Network calendar configured: %s\n", calCfg.URL)
-			authSuccess++
-
+			fmt.Fprintf(out, "Calendar %d (link %s): no sign-in needed\n", i+1, c.URL)
 		case "local":
-			// Local calendars don't require authentication
-			fmt.Printf("✓ Local calendar configured: %s\n", calCfg.Path)
-			authSuccess++
-
-		default:
-			fmt.Fprintf(os.Stderr, "⚠️  Calendar %d: unknown provider '%s'\n", i+1, calCfg.Provider)
-			authFailed++
+			fmt.Fprintf(out, "Calendar %d (file %s): no sign-in needed\n", i+1, c.Path)
 		}
 	}
-
-	if authSuccess == 0 {
-		return fmt.Errorf("failed to authenticate any calendars")
+	if google == 0 {
+		return nil
 	}
 
-	if authFailed > 0 {
-		fmt.Fprintf(os.Stderr, "\n⚠️  %d calendar(s) failed to authenticate. Check your configuration.\n", authFailed)
+	if os.Getenv("GOOGLE_CLIENT_ID") == "" || os.Getenv("GOOGLE_CLIENT_SECRET") == "" {
+		return errors.New(`Google sign-in needs OAuth credentials.
+
+1. Go to https://console.cloud.google.com/apis/credentials
+2. Create an OAuth client ID with application type "Desktop app"
+3. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in your environment, then run "avail auth" again`)
 	}
 
+	if err := googleSignIn(cmd.Context()); err != nil {
+		return fmt.Errorf("Google sign-in failed: %w", err)
+	}
+	fmt.Fprintf(out, "Signed in to Google Calendar (%d Google calendar(s) in your config use this sign-in)\n", google)
 	return nil
 }

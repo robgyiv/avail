@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,7 +11,6 @@ import (
 	"github.com/robgyiv/avail/internal/api"
 	"github.com/robgyiv/avail/internal/config"
 	"github.com/robgyiv/avail/pkg/availability"
-	"github.com/robgyiv/avail/pkg/engine"
 )
 
 // newPushCmd creates the push command.
@@ -19,9 +20,12 @@ func newPushCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "push",
 		Short: "Push availability to avail.website",
-		Long:  "Calculates your availability and pushes it to avail.website API.",
+		Long:  "Calculates your free time and publishes it to avail.website. Only free time blocks are sent, never event details. Needs an API token in ~/.config/avail/credentials.",
+		Example: `  avail push
+  avail push --days 10`,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runPush(days)
+			return runPush(cmd, days)
 		},
 	}
 
@@ -30,41 +34,37 @@ func newPushCmd() *cobra.Command {
 	return cmd
 }
 
-func runPush(days int) error {
-	// Load availability data
-	data, err := LoadAvailabilityData(days)
-	if err != nil {
-		return err
+func runPush(cmd *cobra.Command, days int) error {
+	if days < 0 {
+		return usageError{errors.New("--days must not be negative")}
 	}
 
-	// Calculate availability
-	blocks := engine.CalculateAvailability(
-		data.Events,
-		data.StartDate,
-		data.EndDate,
-		data.WorkHours,
-		data.Cfg.MeetingDuration,
-		data.Cfg.BufferDuration,
-	)
-	blocks = FilterAvailabilityBlocks(blocks, data.Cfg.WeekStart, data.Cfg.WeekEnd, data.Location)
-
-	// Transform to API format
-	apiReq := transformToAPIFormat(blocks, data.StartDate, data.EndDate, data.Cfg.Timezone)
-
-	// Load API token
+	// Check the token first so a missing one fails before any calendar is fetched.
 	token, err := config.LoadAPIToken()
 	if err != nil {
 		return err
 	}
 
-	// Push to API
-	client := api.NewClient()
-	if err := client.PushAvailability(data.Ctx, token, apiReq); err != nil {
+	data, err := LoadAvailabilityData(cmd.Context(), days)
+	if err != nil {
+		return err
+	}
+
+	apiReq := transformToAPIFormat(data.Blocks, data.StartDate, data.EndDate, data.Cfg.Timezone)
+
+	if err := pushClient().PushAvailability(cmd.Context(), token, apiReq); err != nil {
 		return fmt.Errorf("failed to push availability: %w", err)
 	}
 
-	fmt.Printf("✓ Availability pushed successfully (next %d working days)\n", data.NumDaysAhead)
+	fmt.Fprintf(cmd.OutOrStdout(), "Published %d free time blocks for the next %s to avail.website.\n", len(data.Blocks), workingDays(data.NumDaysAhead))
 	return nil
+}
+
+// pushClient is swapped out in tests.
+var pushClient = func() availabilityPusher { return api.NewClient() }
+
+type availabilityPusher interface {
+	PushAvailability(ctx context.Context, token string, req *api.UpdateAvailabilityRequest) error
 }
 
 // transformToAPIFormat converts availability blocks to the API request format.

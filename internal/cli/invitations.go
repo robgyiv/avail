@@ -37,7 +37,7 @@ func newInvitationsCmd() *cobra.Command {
 		Use:   "invitations",
 		Short: "Review booking requests and upcoming bookings",
 		Long:  "Lists the booking requests waiting for you and your upcoming bookings, with each person's answer. The subcommands act on one booking by its ID (a unique prefix is enough).",
-		Args:  cobra.NoArgs,
+		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			inv, err := loadInvitations(cmd.OutOrStdout())
 			if err != nil {
@@ -92,13 +92,19 @@ var actionShort = map[string]string{
 }
 
 func loadInvitations(out io.Writer) (*invitations, error) {
-	cfg, err := config.LoadOrCreate()
+	// Invitations only need an API token, so a missing config file just means
+	// defaults (nothing is written).
+	configPath, err := config.ConfigPath()
 	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
+		return nil, err
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, err
 	}
 	loc, err := time.LoadLocation(cfg.Timezone)
 	if err != nil {
-		return nil, fmt.Errorf("invalid timezone: %w", err)
+		return nil, fmt.Errorf("invalid timezone %q: %w", cfg.Timezone, err)
 	}
 	token, err := config.LoadAPIToken()
 	if err != nil {
