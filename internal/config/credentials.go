@@ -27,19 +27,19 @@ func LoadAPIToken() (string, error) {
 	data, err := os.ReadFile(credentialsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("credentials file not found at %s\n\nTo set up your API token:\n1. Sign up at https://avail.website/\n2. Generate a token\n3. Create %s with your token", credentialsPath, credentialsPath)
+			return "", fmt.Errorf("credentials file not found at %s\n\nTo set up your API token:\n1. Sign up at https://avail.website/ and generate a token\n2. Save the token (it starts with avail_) in that file\n3. Run this command again", credentialsPath)
 		}
 		return "", fmt.Errorf("failed to read credentials file: %w", err)
 	}
 
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", fmt.Errorf("credentials file is empty")
+		return "", fmt.Errorf("credentials file %s is empty: paste your API token (starting with avail_) into it", credentialsPath)
 	}
 
 	// Validate token format (should start with "avail_")
 	if !strings.HasPrefix(token, "avail_") {
-		return "", fmt.Errorf("invalid token format: token should start with 'avail_'")
+		return "", fmt.Errorf("the token in %s doesn't look right: API tokens start with 'avail_'", credentialsPath)
 	}
 
 	return token, nil
