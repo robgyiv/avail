@@ -124,13 +124,9 @@ func TestProvider_ListEvents_EmptyFile(t *testing.T) {
 		t.Fatalf("Authenticate() failed: %v", err)
 	}
 
-	events, err := provider.ListEvents(context.Background(), time.Now(), time.Now().Add(24*time.Hour))
-	if err != nil {
-		t.Errorf("ListEvents() error = %v, expected no error for empty file", err)
-	}
-	// ListEvents may return nil for empty file (no events found)
-	if events != nil && len(events) != 0 {
-		t.Errorf("ListEvents() returned %d events, want 0 or nil", len(events))
+	// An empty file isn't a calendar, so it must not read as "no events".
+	if _, err := provider.ListEvents(context.Background(), time.Now(), time.Now().Add(24*time.Hour)); err == nil {
+		t.Error("ListEvents() should error for an empty file")
 	}
 }
 
