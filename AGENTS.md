@@ -18,7 +18,7 @@
 ## Coding Style & Naming Conventions
 - Follow standard Go style; run `gofmt -w .` before committing.
 - Package and file names should be short, lower-case, and descriptive (`calendar`, `config`, `engine`).
-- Keep CLI commands organized under `internal/cli/` with subcommands matching the user-facing verbs (`show`, `copy`, `push`, `auth`).
+- Keep CLI commands organized under `internal/cli/` with subcommands matching the user-facing verbs (`init`, `show`, `copy`, `push`, `auth`).
 
 ## Testing Guidelines
 - Tests use Go’s standard `testing` package.
@@ -31,6 +31,7 @@
 - For PRs, include a short summary, testing notes (e.g., `go test ./...`), and any relevant context or issue links. Screenshots are usually unnecessary for this CLI project.
 
 ## Configuration & Secrets
-- Local config lives at `~/.config/avail/config.toml`.
+- Local config lives at `~/.config/avail/config.toml`; `avail init` creates it (no other command auto-creates it).
+- User docs live in `README.md` and `docs/`; update them with user-visible changes and add a `CHANGELOG.md` entry.
 - Credentials are stored in the system keyring or `~/.config/avail/credentials` for API tokens; avoid committing secrets.
 - Use the Go version declared in `go.mod` (currently `1.27.5`).

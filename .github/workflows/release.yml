@@ -44,7 +44,7 @@ jobs:
               -o "dist/avail" ./cmd/avail
             tar -czf "dist/avail_${version}_${goos}_${goarch}.tar.gz" \
               -C dist avail \
-              -C "$GITHUB_WORKSPACE" LICENSE README.md
+              -C "$GITHUB_WORKSPACE" LICENSE README.md docs
             rm dist/avail
           done
           cd dist && sha256sum *.tar.gz > checksums.txt
@@ -53,7 +53,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          flags=()
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease) ;;
+          esac
           gh release create "$GITHUB_REF_NAME" \
+            "${flags[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
             --generate-notes \
