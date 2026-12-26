@@ -1,70 +1,82 @@
 package cli
 
 import (
-	"path/filepath"
+	"context"
+	"errors"
+	"strings"
 	"testing"
-
-	"github.com/robgyiv/avail/internal/config"
 )
 
-func TestRunAuth_MissingCalendars(t *testing.T) {
-	// Create a temporary config file without calendars
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "config.toml")
+func stubSignIn(t *testing.T, err error) *int {
+	t.Helper()
+	calls := 0
+	orig := googleSignIn
+	googleSignIn = func(context.Context) error { calls++; return err }
+	t.Cleanup(func() { googleSignIn = orig })
+	return &calls
+}
 
-	cfg := config.Default()
-	cfg.Calendars = []config.Calendar{} // Empty calendars list
-	err := cfg.Save(configPath)
+func TestAuth_NoSignInNeededForLinksAndFiles(t *testing.T) {
+	setupEnv(t, `timezone = "UTC"
+[[calendars]]
+provider = "network"
+url = "https://example.com/a.ics"
+[[calendars]]
+provider = "local"
+path = "/tmp/x.ics"
+`)
+	calls := stubSignIn(t, nil)
+	out, _, err := runCLI(t, "", "auth")
 	if err != nil {
-		t.Fatalf("Failed to save test config: %v", err)
+		t.Fatal(err)
 	}
-
-	// This test would require mocking the config loading, which is complex
-	// Instead, we test the error message format
-	errMsg := "no calendars configured"
-	if errMsg == "" {
-		t.Error("Error message should guide user to configure calendars")
+	if *calls != 0 || strings.Contains(out, "authenticated") || strings.Count(out, "no sign-in needed") != 2 {
+		t.Errorf("calls=%d out=%q", *calls, out)
 	}
 }
 
-func TestRunAuth_InvalidProvider(t *testing.T) {
-	// Test that invalid provider names return helpful errors
-	invalidProviders := []string{"invalid", "unknown", "bad"}
+const twoGoogle = `timezone = "UTC"
+[[calendars]]
+provider = "google"
+[[calendars]]
+provider = "google"
+calendar_id = "me@example.com"
+`
 
-	for _, provider := range invalidProviders {
-		t.Run(provider, func(t *testing.T) {
-			// This would be tested in integration, but we can verify error message format
-			errMsg := "unknown provider: " + provider
-			if errMsg == "" {
-				t.Error("Error message should indicate unknown provider")
-			}
-		})
+func TestAuth_GoogleSignInOnce(t *testing.T) {
+	setupEnv(t, twoGoogle)
+	t.Setenv("GOOGLE_CLIENT_ID", "x")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "y")
+	calls := stubSignIn(t, nil)
+	if _, _, err := runCLI(t, "", "auth"); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 1 {
+		t.Errorf("sign-in ran %d times, want 1", *calls)
 	}
 }
 
-func TestRunAuth_MissingCalendarURL(t *testing.T) {
-	// Test that network provider requires calendar_url
-	// Error should guide user to set calendar_url in config
-	errMsg := "calendar_url not set in config file"
-	if errMsg == "" {
-		t.Error("Error message should guide user to set calendar_url")
+func TestAuth_GoogleFailureIsNonzero(t *testing.T) {
+	setupEnv(t, twoGoogle)
+	t.Setenv("GOOGLE_CLIENT_ID", "x")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "y")
+	stubSignIn(t, errors.New("denied"))
+	_, _, err := runCLI(t, "", "auth")
+	if err == nil || !strings.Contains(err.Error(), "denied") {
+		t.Errorf("got %v", err)
 	}
 }
 
-func TestRunAuth_MissingLocalCalendarPath(t *testing.T) {
-	// Test that local provider requires local_calendar_path
-	// Error should guide user to set local_calendar_path in config
-	errMsg := "local_calendar_path not set in config file"
-	if errMsg == "" {
-		t.Error("Error message should guide user to set local_calendar_path")
+func TestAuth_MissingCredentialsMentionsDesktopApp(t *testing.T) {
+	setupEnv(t, twoGoogle)
+	t.Setenv("GOOGLE_CLIENT_ID", "")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "")
+	calls := stubSignIn(t, nil)
+	_, _, err := runCLI(t, "", "auth")
+	if err == nil || !strings.Contains(err.Error(), "Desktop app") || strings.Contains(err.Error(), "redirect") {
+		t.Errorf("got %v", err)
 	}
-}
-
-func TestRunAuth_MissingOAuthCredentials(t *testing.T) {
-	// Test that Google provider requires OAuth credentials
-	// Error should guide user to set environment variables
-	errMsg := "OAuth credentials required"
-	if errMsg == "" {
-		t.Error("Error message should indicate OAuth credentials are required")
+	if *calls != 0 {
+		t.Error("must not attempt sign-in")
 	}
 }

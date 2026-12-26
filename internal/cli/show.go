@@ -17,9 +17,13 @@ func newShowCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "Display your availability",
-		Long:  "Shows your availability for the next N working days (num_days_ahead in config) based on your calendar.",
+		Long:  "Shows your free time for the next N working days (num_days_ahead in config), based on your calendar. Time that has already passed is left out.",
+		Example: `  avail show
+  avail show --days 3
+  avail show --json`,
+		Args: noArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runShow(days, asJSON)
+			return runShow(cmd, days, asJSON)
 		},
 	}
 
@@ -29,50 +33,37 @@ func newShowCmd() *cobra.Command {
 	return cmd
 }
 
-func runShow(days int, asJSON bool) error {
-	// Load availability data (next num_days_ahead working days, per config)
-	data, err := LoadAvailabilityData(days)
+func runShow(cmd *cobra.Command, days int, asJSON bool) error {
+	data, err := LoadAvailabilityData(cmd.Context(), days)
 	if err != nil {
 		return err
 	}
-
-	// Calculate availability
-	blocks := engine.CalculateAvailability(
-		data.Events,
-		data.StartDate,
-		data.EndDate,
-		data.WorkHours,
-		data.Cfg.MeetingDuration,
-		data.Cfg.BufferDuration,
-	)
-	blocks = FilterAvailabilityBlocks(blocks, data.Cfg.WeekStart, data.Cfg.WeekEnd, data.Location)
-
-	// Group by day
-	availability := engine.GroupBlocksByDay(blocks, data.Location)
+	out := cmd.OutOrStdout()
 
 	if asJSON {
-		apiReq := transformToAPIFormat(blocks, data.StartDate, data.EndDate, data.Cfg.Timezone)
+		apiReq := transformToAPIFormat(data.Blocks, data.StartDate, data.EndDate, data.Cfg.Timezone)
 		jsonBytes, err := json.MarshalIndent(apiReq, "", "  ")
 		if err != nil {
 			return fmt.Errorf("failed to marshal availability as JSON: %w", err)
 		}
-		fmt.Println(string(jsonBytes))
+		fmt.Fprintln(out, string(jsonBytes))
 		return nil
 	}
 
-	// Display
-	fmt.Printf("Your availability (next %d working days):\n\n", data.NumDaysAhead)
-	for _, day := range availability {
-		dateStr := engine.FormatDate(day.Date, data.Location)
-		fmt.Printf("%s\n", dateStr)
-		for _, block := range day.Blocks {
-			blockStr := engine.FormatTimeBlock(block, data.Location)
-			fmt.Printf("  • %s\n", blockStr)
-		}
-		fmt.Println()
+	if len(data.Blocks) == 0 {
+		fmt.Fprintf(out, "No free time in the next %s.\n", workingDays(data.NumDaysAhead))
+		return nil
 	}
 
-	fmt.Printf("Time zone: %s\n", data.Cfg.Timezone)
+	fmt.Fprintf(out, "Your availability (next %s):\n\n", workingDays(data.NumDaysAhead))
+	for _, day := range engine.GroupBlocksByDay(data.Blocks, data.Location) {
+		fmt.Fprintf(out, "%s\n", engine.FormatDate(day.Date, data.Location))
+		for _, block := range day.Blocks {
+			fmt.Fprintf(out, "  • %s\n", engine.FormatTimeBlock(block, data.Location))
+		}
+		fmt.Fprintln(out)
+	}
 
+	fmt.Fprintf(out, "Time zone: %s\n", data.Cfg.Timezone)
 	return nil
 }

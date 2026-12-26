@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,10 +75,9 @@ func TestParseTime(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "invalid format - extra colon (parses first two numbers)",
+			name:    "invalid format - trailing seconds",
 			input:   "09:00:00",
-			want:    9 * time.Hour, // parseTime only reads first two numbers, so this actually works
-			wantErr: false,
+			wantErr: true,
 		},
 	}
 
@@ -427,8 +427,8 @@ func TestLoad_NonexistentFile(t *testing.T) {
 	}
 
 	// Should have defaults
-	if cfg.Timezone != "UTC" {
-		t.Errorf("Load() default timezone = %v, want UTC", cfg.Timezone)
+	if cfg.Timezone != DetectTimezone() {
+		t.Errorf("Load() default timezone = %v, want detected", cfg.Timezone)
 	}
 	if cfg.MeetingDuration != 30*time.Minute {
 		t.Errorf("Load() default meeting duration = %v, want 30m", cfg.MeetingDuration)
@@ -438,8 +438,8 @@ func TestLoad_NonexistentFile(t *testing.T) {
 func TestDefault(t *testing.T) {
 	cfg := Default()
 
-	if cfg.Timezone != "UTC" {
-		t.Errorf("Default() timezone = %v, want UTC", cfg.Timezone)
+	if cfg.Timezone != DetectTimezone() {
+		t.Errorf("Default() timezone = %v, want detected", cfg.Timezone)
 	}
 	if cfg.MeetingDuration != 30*time.Minute {
 		t.Errorf("Default() meeting duration = %v, want 30m", cfg.MeetingDuration)
@@ -453,10 +453,91 @@ func TestDefault(t *testing.T) {
 	if cfg.WorkHoursEnd != "17:00" {
 		t.Errorf("Default() work hours end = %v, want 17:00", cfg.WorkHoursEnd)
 	}
-	if len(cfg.Calendars) != 1 || cfg.Calendars[0].Provider != "google" {
-		t.Errorf("Default() calendars = %v, want one google calendar", cfg.Calendars)
+	if len(cfg.Calendars) != 0 {
+		t.Errorf("Default() calendars = %v, want none", cfg.Calendars)
 	}
 	if cfg.IncludeWeekends {
 		t.Errorf("Default() include weekends = %v, want false", cfg.IncludeWeekends)
+	}
+}
+
+func writeCfg(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad_MinimalConfigGetsDefaults(t *testing.T) {
+	t.Setenv("TZ", "Europe/London")
+	p := writeCfg(t, "[[calendars]]\nprovider = \"network\"\nurl = \"https://example.com/a.ics\"\n")
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WorkHoursStart != "09:00" || cfg.WorkHoursEnd != "17:00" {
+		t.Errorf("work hours = %s-%s", cfg.WorkHoursStart, cfg.WorkHoursEnd)
+	}
+	if cfg.Timezone != "Europe/London" {
+		t.Errorf("timezone = %s", cfg.Timezone)
+	}
+	if cfg.BufferDuration != 15*time.Minute {
+		t.Errorf("buffer = %v", cfg.BufferDuration)
+	}
+}
+
+func TestLoad_ExplicitZeroBuffer(t *testing.T) {
+	cfg, err := Load(writeCfg(t, "timezone = \"UTC\"\nbuffer_duration = \"0m\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BufferDuration != 0 {
+		t.Errorf("buffer = %v, want 0", cfg.BufferDuration)
+	}
+}
+
+func TestLoad_Invalid(t *testing.T) {
+	tests := map[string]string{
+		"week_start":     "week_start = 9\n",
+		"timezone":       "timezone = \"Mars/Base\"\n",
+		"work_hours_end": "work_hours_start = \"17:00\"\nwork_hours_end = \"09:00\"\n",
+		"bogus_key":      "bogus_key = 1\n",
+		"num_days_ahead": "num_days_ahead = -2\n",
+	}
+	for want, body := range tests {
+		p := writeCfg(t, body)
+		_, err := Load(p)
+		if err == nil {
+			t.Errorf("%s: expected error", want)
+			continue
+		}
+		if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), p) {
+			t.Errorf("%s: error %q should name key and path", want, err)
+		}
+	}
+}
+
+func TestLoad_AcceptsIncludeWeekends(t *testing.T) {
+	if _, err := Load(writeCfg(t, "include_weekends = true\n")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDetectTimezone_FromEnv(t *testing.T) {
+	t.Setenv("TZ", "Asia/Tokyo")
+	if got := DetectTimezone(); got != "Asia/Tokyo" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestLoadDefaultPath_NotConfigured(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := LoadDefaultPath(); err != ErrNotConfigured {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(os.Getenv("XDG_CONFIG_HOME") + "/avail"); err == nil {
+		t.Error("must not create the config dir")
 	}
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -23,61 +24,56 @@ type AvailabilityData struct {
 	StartDate    time.Time
 	EndDate      time.Time
 	NumDaysAhead int
+	// Blocks are the free blocks still ahead of now, within working days.
+	Blocks []availability.TimeBlock
 }
 
 // LoadAvailabilityData loads configuration, creates a calendar provider, authenticates,
-// and fetches events covering the next numDaysAhead working days (as defined by the
-// config's week_start/week_end). If numDaysAhead is 0, the config's num_days_ahead is used.
-func LoadAvailabilityData(numDaysAhead int) (*AvailabilityData, error) {
-	ctx := context.Background()
-
-	// Load config
-	cfg, err := config.LoadOrCreate()
-	if err != nil {
-		return nil, fmt.Errorf("failed to load config: %w", err)
+// fetches events covering the next numDaysAhead working days (as defined by the
+// config's week_start/week_end) and computes the free blocks. If numDaysAhead is 0,
+// the config's num_days_ahead is used.
+func LoadAvailabilityData(ctx context.Context, numDaysAhead int) (*AvailabilityData, error) {
+	if numDaysAhead < 0 {
+		return nil, usageError{errors.New("--days must not be negative")}
 	}
 
-	if numDaysAhead <= 0 {
+	cfg, err := config.LoadDefaultPath()
+	if err != nil {
+		return nil, err
+	}
+
+	if numDaysAhead == 0 {
 		numDaysAhead = cfg.NumDaysAhead
 	}
 
-	// Load timezone
 	location, err := time.LoadLocation(cfg.Timezone)
 	if err != nil {
-		return nil, fmt.Errorf("invalid timezone: %w", err)
+		return nil, fmt.Errorf("invalid timezone %q: %w", cfg.Timezone, err)
 	}
 
-	// Get work hours
 	workHours, err := cfg.WorkHours()
 	if err != nil {
-		return nil, fmt.Errorf("invalid work hours: %w", err)
+		return nil, err
 	}
 
-	// Create aggregate provider from all configured calendars
-	aggProvider, err := aggregate.NewProvider(cfg.Calendars)
+	provider, err := aggregate.NewProvider(cfg.Calendars)
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize calendars: %w", err)
+		return nil, err
 	}
 
-	// Print any warnings about calendars that failed to load
-	aggProvider.PrintWarnings()
-
-	var provider cal.Provider = aggProvider
-
-	// Calculate date range. endDate is walked forward far enough to cover
-	// numDaysAhead working days, not just numDaysAhead calendar days, so that
-	// e.g. running on a Thursday with a Mon-Fri week still shows a full working week.
+	// endDate is walked forward far enough to cover numDaysAhead working days, not
+	// just numDaysAhead calendar days, so that e.g. running on a Thursday with a
+	// Mon-Fri week still shows a full working week.
 	now := time.Now().In(location)
 	startDate := engine.StartOfDay(now)
 	endDate := calculateEndDate(startDate, numDaysAhead, cfg.WeekStart, cfg.WeekEnd)
 
-	// Fetch events
 	events, err := provider.ListEvents(ctx, startDate, endDate)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch events: %w", err)
+		return nil, err
 	}
 
-	return &AvailabilityData{
+	data := &AvailabilityData{
 		Ctx:          ctx,
 		Cfg:          cfg,
 		Location:     location,
@@ -87,7 +83,44 @@ func LoadAvailabilityData(numDaysAhead int) (*AvailabilityData, error) {
 		StartDate:    startDate,
 		EndDate:      endDate,
 		NumDaysAhead: numDaysAhead,
-	}, nil
+	}
+	data.Blocks = computeBlocks(data, now)
+	return data, nil
+}
+
+// computeBlocks calculates the free blocks for data, keeping only working days and
+// dropping time that has already passed.
+func computeBlocks(data *AvailabilityData, now time.Time) []availability.TimeBlock {
+	blocks := engine.CalculateAvailability(
+		data.Events,
+		data.StartDate,
+		data.EndDate,
+		data.WorkHours,
+		data.Cfg.MeetingDuration,
+		data.Cfg.BufferDuration,
+	)
+	blocks = FilterAvailabilityBlocks(blocks, data.Cfg.WeekStart, data.Cfg.WeekEnd, data.Location)
+	return dropPast(blocks, now, data.Cfg.MeetingDuration)
+}
+
+// dropPast removes time before now (rounded up to the next 15 minutes). Blocks that
+// began earlier are clipped, and remainders shorter than minLen are dropped.
+func dropPast(blocks []availability.TimeBlock, now time.Time, minLen time.Duration) []availability.TimeBlock {
+	from := now.Truncate(15 * time.Minute)
+	if from.Before(now) {
+		from = from.Add(15 * time.Minute)
+	}
+	out := make([]availability.TimeBlock, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Start.Before(from) {
+			b.Start = from
+		}
+		if b.End.Sub(b.Start) < minLen {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // calculateEndDate walks forward from startDate (inclusive), counting only days whose
@@ -96,11 +129,12 @@ func LoadAvailabilityData(numDaysAhead int) (*AvailabilityData, error) {
 func calculateEndDate(startDate time.Time, numWorkingDays, weekStart, weekEnd int) time.Time {
 	current := startDate
 	counted := 0
-	for counted < numWorkingDays {
+	// Bounded so an out-of-range week can never loop forever.
+	for i := 0; counted < numWorkingDays && i < numWorkingDays*7+7; i++ {
 		if inWeekRange(isoWeekday(current.Weekday()), weekStart, weekEnd) {
 			counted++
 		}
-		current = current.Add(24 * time.Hour)
+		current = current.AddDate(0, 0, 1)
 	}
 	return current
 }
@@ -134,4 +168,12 @@ func FilterAvailabilityBlocks(blocks []availability.TimeBlock, weekStart, weekEn
 	}
 
 	return filtered
+}
+
+// workingDays returns "1 working day" or "N working days".
+func workingDays(n int) string {
+	if n == 1 {
+		return "1 working day"
+	}
+	return fmt.Sprintf("%d working days", n)
 }

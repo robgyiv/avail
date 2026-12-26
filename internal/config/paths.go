@@ -41,5 +41,5 @@ func EnsureConfigDir() error {
 		return err
 	}
 
-	return os.MkdirAll(configDir, 0755)
+	return os.MkdirAll(configDir, 0700)
 }
