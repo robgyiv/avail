@@ -19,6 +19,14 @@ func StartOfDay(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
 }
 
+// atClock returns the wall-clock time offset after midnight on day's date, in
+// day's location. Unlike day.Add(offset) it stays correct on days that are 23 or
+// 25 hours long, where 09:00 is not nine elapsed hours after midnight.
+func atClock(day time.Time, offset time.Duration) time.Time {
+	y, m, d := day.Date()
+	return time.Date(y, m, d, 0, 0, int(offset/time.Second), int(offset%time.Second), day.Location())
+}
+
 // CalculateAvailability computes free time blocks from calendar events.
 // It takes events, a date range, work hours, meeting duration, and buffer duration
 // to determine available time slots.
@@ -41,8 +49,8 @@ func CalculateAvailability(
 	// Iterate through each day in the range
 	currentDate := StartOfDay(startDate)
 	for currentDate.Before(endDate) {
-		dayStart := currentDate.Add(workHours.Start)
-		dayEnd := currentDate.Add(workHours.End)
+		dayStart := atClock(currentDate, workHours.Start)
+		dayEnd := atClock(currentDate, workHours.End)
 
 		// Find events that overlap with this day
 		dayEvents := filterEventsForDay(sortedEvents, currentDate)
@@ -52,7 +60,7 @@ func CalculateAvailability(
 		freeBlocks = append(freeBlocks, dayBlocks...)
 
 		// Move to next day
-		currentDate = currentDate.Add(24 * time.Hour)
+		currentDate = currentDate.AddDate(0, 0, 1)
 	}
 
 	return freeBlocks
@@ -61,7 +69,7 @@ func CalculateAvailability(
 // filterEventsForDay returns events that overlap with the given day.
 func filterEventsForDay(events []availability.Event, day time.Time) []availability.Event {
 	dayStart := StartOfDay(day)
-	dayEnd := dayStart.Add(24 * time.Hour)
+	dayEnd := dayStart.AddDate(0, 0, 1)
 
 	var dayEvents []availability.Event
 	for _, event := range events {

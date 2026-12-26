@@ -126,6 +126,9 @@ func (x *expander) expandBlock(block string) []availability.Event {
 
 // single returns a block's own event, without any repeats.
 func (x *expander) single(block string) []availability.Event {
+	if isCancelled(block) || isTransparent(block) {
+		return nil
+	}
 	event, err := parseEvent(block, x.zones)
 	if err != nil || !x.inRange(event.Start, event.End, event.AllDay) {
 		return nil // Skip invalid events and those outside the range
@@ -139,8 +142,8 @@ func (x *expander) expandChange(block string, recurrenceID *icalProperty) []avai
 		// Only this occurrence is changed; later ones stay at their original time.
 		x.incomplete++
 	}
-	if isCancelled(block) {
-		return nil
+	if isCancelled(block) || isTransparent(block) {
+		return nil // The replaced occurrence is still removed through x.changes
 	}
 	if uid, original, ok := x.changedOccurrence(block); ok {
 		if latest, found := x.changes[uid][original]; found && sequenceOf(block) < latest {
@@ -152,6 +155,9 @@ func (x *expander) expandChange(block string, recurrenceID *icalProperty) []avai
 
 // expandSeries returns the occurrences of a repeating event.
 func (x *expander) expandSeries(block string) []availability.Event {
+	if isCancelled(block) || isTransparent(block) {
+		return nil
+	}
 	first, err := parseEvent(block, x.zones)
 	if err != nil {
 		return nil // Skip invalid events
@@ -255,6 +261,12 @@ func (x *expander) changedOccurrence(block string) (uid string, original int64, 
 func isCancelled(block string) bool {
 	status := findProperty(block, statusPattern)
 	return status != nil && strings.EqualFold(status.value, "CANCELLED")
+}
+
+// isTransparent reports whether an event is marked as not blocking time (TRANSP).
+func isTransparent(block string) bool {
+	transp := findProperty(block, transpPattern)
+	return transp != nil && strings.EqualFold(transp.value, "TRANSPARENT")
 }
 
 func sequenceOf(block string) int {

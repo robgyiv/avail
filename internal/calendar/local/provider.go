@@ -2,8 +2,11 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	cal "github.com/robgyiv/avail/internal/calendar"
@@ -24,8 +27,20 @@ func NewProvider() *Provider {
 // NewProviderFromPath creates a provider with a specific .ics file path.
 func NewProviderFromPath(icsFilePath string) *Provider {
 	return &Provider{
-		icsFilePath: icsFilePath,
+		icsFilePath: expandHome(icsFilePath),
 	}
+}
+
+// expandHome replaces a leading "~" or "~/" with the user's home directory.
+func expandHome(path string) string {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~"))
 }
 
 // Authenticate stores the .ics file path (no actual authentication needed).
@@ -37,8 +52,8 @@ func (p *Provider) Authenticate(ctx context.Context) error {
 	}
 
 	// Verify the file exists and is readable
-	if _, err := os.Stat(p.icsFilePath); os.IsNotExist(err) {
-		return fmt.Errorf("calendar file does not exist: %s", p.icsFilePath)
+	if _, err := os.Stat(p.icsFilePath); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("calendar file not found: %s (check the path in your config)", p.icsFilePath)
 	}
 
 	// Try to read a small portion to verify it's readable
@@ -73,8 +88,14 @@ func (p *Provider) ListEvents(ctx context.Context, start, end time.Time) ([]avai
 
 	// Read the .ics file
 	icalData, err := os.ReadFile(p.icsFilePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("calendar file not found: %s (check the path in your config)", p.icsFilePath)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to read calendar file: %w", err)
+		return nil, fmt.Errorf("couldn't read calendar file %s: %w", p.icsFilePath, err)
+	}
+	if err := ical.ValidateFeed(string(icalData)); err != nil {
+		return nil, fmt.Errorf("%s: %w", p.icsFilePath, err)
 	}
 
 	// Parse iCalendar format
