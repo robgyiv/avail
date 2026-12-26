@@ -58,9 +58,11 @@ func runCopy(cmd *cobra.Command, days int, asJSON bool) error {
 		}
 		lines := []string{"I'm free:"}
 		for _, day := range engine.GroupBlocksByDay(data.Blocks, data.Location) {
+			times := make([]string, 0, len(day.Blocks))
 			for _, block := range day.Blocks {
-				lines = append(lines, fmt.Sprintf("• %s %s", engine.FormatDate(day.Date, data.Location), engine.FormatTimeBlock(block, data.Location)))
+				times = append(times, engine.FormatTimeBlock(block, data.Location))
 			}
+			lines = append(lines, fmt.Sprintf("• %s %s", engine.FormatDate(day.Date, data.Location), strings.Join(times, ", ")))
 		}
 		lines = append(lines, fmt.Sprintf("(times in %s)", data.Cfg.Timezone))
 		output = strings.Join(lines, "\n")

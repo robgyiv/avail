@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,11 +10,29 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	localcal "github.com/robgyiv/avail/internal/calendar/local"
+	urlcal "github.com/robgyiv/avail/internal/calendar/url"
 	"github.com/robgyiv/avail/internal/config"
 )
+
+// checkCalendar reads a calendar once, so a wrong link or file is caught during
+// setup rather than later. Google calendars can't be read until after sign-in.
+// It is swapped out in tests.
+var checkCalendar = func(ctx context.Context, c config.Calendar) error {
+	now := time.Now()
+	var err error
+	switch c.Provider {
+	case "network":
+		_, err = urlcal.NewProviderFromURL(c.URL).ListEvents(ctx, now, now.AddDate(0, 0, 1))
+	case "local":
+		_, err = localcal.NewProviderFromPath(c.Path).ListEvents(ctx, now, now.AddDate(0, 0, 1))
+	}
+	return err
+}
 
 type initOptions struct {
 	url, file, calendarID string
@@ -88,6 +107,9 @@ func runInit(cmd *cobra.Command, o initOptions) error {
 		if err != nil {
 			return err
 		}
+		if err := checkCalendar(cmd.Context(), cal); err != nil {
+			return fmt.Errorf("couldn't read that calendar, so nothing was saved: %w", err)
+		}
 		if o.timezone != "" {
 			if err := config.ValidateTimezone(o.timezone); err != nil {
 				return err
@@ -105,7 +127,7 @@ func runInit(cmd *cobra.Command, o initOptions) error {
 			}
 		}
 	} else {
-		p := &prompter{in: bufio.NewReader(cmd.InOrStdin()), out: out}
+		p := &prompter{ctx: cmd.Context(), in: bufio.NewReader(cmd.InOrStdin()), out: out}
 		if cal, err = p.askCalendar(); err != nil {
 			return err
 		}
@@ -211,6 +233,7 @@ func checkFile(s string) (string, error) {
 
 // prompter asks questions on out and reads answers from in.
 type prompter struct {
+	ctx context.Context
 	in  *bufio.Reader
 	out io.Writer
 }
@@ -278,14 +301,26 @@ Where does your calendar live?
 	}
 	switch choice {
 	case "1":
-		u, err := p.ask("Calendar link", "", "", func(s string) error { _, err := checkURL(s); return err })
+		u, err := p.ask("Calendar link", "", "", func(s string) error {
+			u, err := checkURL(s)
+			if err != nil {
+				return err
+			}
+			return checkCalendar(p.ctx, config.Calendar{Provider: "network", URL: u})
+		})
 		if err != nil {
 			return config.Calendar{}, err
 		}
 		u, _ = checkURL(u)
 		return config.Calendar{Provider: "network", URL: u}, nil
 	case "2":
-		f, err := p.ask("Path to .ics file", "", "", func(s string) error { _, err := checkFile(s); return err })
+		f, err := p.ask("Path to .ics file", "", "", func(s string) error {
+			f, err := checkFile(s)
+			if err != nil {
+				return err
+			}
+			return checkCalendar(p.ctx, config.Calendar{Provider: "local", Path: f})
+		})
 		if err != nil {
 			return config.Calendar{}, err
 		}

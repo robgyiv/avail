@@ -27,7 +27,7 @@ func LoadAPIToken() (string, error) {
 	data, err := os.ReadFile(credentialsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("credentials file not found at %s\n\nTo set up your API token:\n1. Sign up at https://avail.website/ and generate a token\n2. Save the token (it starts with avail_) in that file\n3. Run this command again", credentialsPath)
+			return "", fmt.Errorf("no avail.website API token found at %s\n\nTo set up your API token:\n1. Sign up at https://avail.website/ and generate a token\n2. Save the token (it starts with avail_) in that file\n3. Run this command again", credentialsPath)
 		}
 		return "", fmt.Errorf("failed to read credentials file: %w", err)
 	}

@@ -27,7 +27,7 @@ provider = "local"
 path = "/nonexistent/cal.ics"
 `)
 	_, _, err := runCLI(t, "", "push")
-	if err == nil || !strings.Contains(err.Error(), "credentials file not found") {
+	if err == nil || !strings.Contains(err.Error(), "API token found") {
 		t.Errorf("got %v", err)
 	}
 }

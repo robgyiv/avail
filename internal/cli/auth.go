@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -49,7 +50,12 @@ func runAuth(cmd *cobra.Command, args []string) error {
 		case "google":
 			google++
 		case "network":
-			fmt.Fprintf(out, "Calendar %d (link %s): no sign-in needed\n", i+1, c.URL)
+			// Only the host: calendar links are often secret addresses.
+			host := "calendar link"
+			if u, err := url.Parse(c.URL); err == nil && u.Host != "" {
+				host = "link on " + u.Host
+			}
+			fmt.Fprintf(out, "Calendar %d (%s): no sign-in needed\n", i+1, host)
 		case "local":
 			fmt.Fprintf(out, "Calendar %d (file %s): no sign-in needed\n", i+1, c.Path)
 		}
@@ -69,6 +75,6 @@ func runAuth(cmd *cobra.Command, args []string) error {
 	if err := googleSignIn(cmd.Context()); err != nil {
 		return fmt.Errorf("Google sign-in failed: %w", err)
 	}
-	fmt.Fprintf(out, "Signed in to Google Calendar (%d Google calendar(s) in your config use this sign-in)\n", google)
+	fmt.Fprintln(out, `Signed in to Google Calendar. Next: run "avail show" to see your free time.`)
 	return nil
 }

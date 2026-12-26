@@ -7,7 +7,7 @@ Turn your calendar into free/busy text you can paste into an email or chat. It r
 ```console
 $ avail copy
 I'm free:
-• Tue 12 Mar 14:00–16:00
+• Tue 12 Mar 09:00–10:45, 14:00–16:00
 • Wed 13 Mar 10:00–11:30
 • Fri 15 Mar 13:00–17:00
 (times in Europe/London)
@@ -80,7 +80,7 @@ It is a local-first availability generator that produces text you can share. It 
 
 | Command | What it does |
 | --- | --- |
-| `avail init` | Create the config. Interactive, or use flags: `--url`, `--file`, `--google [--calendar-id ID]`, `--timezone`, `--work-start`, `--work-end`, `--force`. Refuses to overwrite an existing config without `--force`. |
+| `avail init` | Create the config, after checking the calendar can be read. Interactive, or use flags: `--url`, `--file`, `--google [--calendar-id ID]`, `--timezone`, `--work-start`, `--work-end`, `--force`. Refuses to overwrite an existing config without `--force`. |
 | `avail show` | Print availability for the next working days. `--days N` / `-d N` changes the window; `--json` prints machine-readable output. |
 | `avail copy` | Copy shareable text to the clipboard. Supports `--days` and `--json`. |
 | `avail auth` | Sign in to Google Calendar. See [docs/google.md](docs/google.md). |

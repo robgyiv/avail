@@ -108,8 +108,12 @@ func describeFailure(i int, calCfg config.Calendar, err error) string {
 }
 
 func failureError(verb string, failures []string) error {
-	return fmt.Errorf("%s %d calendar(s), so availability can't be shown reliably:\n  - %s",
-		verb, len(failures), strings.Join(failures, "\n  - "))
+	noun := "a calendar"
+	if len(failures) > 1 {
+		noun = fmt.Sprintf("%d calendars", len(failures))
+	}
+	return fmt.Errorf("%s %s, so your free time can't be worked out reliably:\n  - %s",
+		verb, noun, strings.Join(failures, "\n  - "))
 }
 
 // createProvider creates a single calendar provider based on configuration.

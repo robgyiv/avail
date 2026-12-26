@@ -61,7 +61,7 @@ Getting an `.ics` link or file: Apple/iCloud: Calendar app > Calendars > info ic
 
 ```
 I'm free:
-• Tue 12 Mar 14:00–16:00
+• Tue 12 Mar 09:00–10:45, 14:00–16:00
 (times in Europe/London)
 ```
 
@@ -118,5 +118,6 @@ If an `.ics` event uses a time zone avail doesn't recognise, it's read in your c
 
 ### Other
 
+- Invitations you declined still block time in `.ics` calendars; only the Google Calendar API provider skips them.
 - No prebuilt Windows binaries; build from source.
 - Google Calendar API access needs your own OAuth client ([google.md](google.md)).
