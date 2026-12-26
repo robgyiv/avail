@@ -15,6 +15,7 @@
 package ical
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -24,6 +25,20 @@ import (
 
 	"github.com/robgyiv/avail/pkg/availability"
 )
+
+// ErrNotICalendar is returned when data isn't iCalendar at all, such as an HTML
+// login page served instead of a calendar feed.
+var ErrNotICalendar = errors.New("this isn't an iCalendar (.ics) file (for a web link, it may be a login or error page)")
+
+// ValidateFeed returns ErrNotICalendar unless data contains a VCALENDAR. Providers
+// call it on downloaded or read data before ParseCalendar, so that a non-calendar
+// response can't be mistaken for an empty calendar.
+func ValidateFeed(data string) error {
+	if !strings.Contains(strings.ToUpper(data), "BEGIN:VCALENDAR") {
+		return ErrNotICalendar
+	}
+	return nil
+}
 
 // ParseCalendar parses iCalendar (ICS) data and extracts the events that overlap
 // [startRange, endRange], including every such occurrence of repeating events.
@@ -85,6 +100,7 @@ var (
 	durationPattern     = propertyPattern("DURATION")
 	summaryPattern      = propertyPattern("SUMMARY")
 	uidPattern          = propertyPattern("UID")
+	transpPattern       = propertyPattern("TRANSP")
 	statusPattern       = propertyPattern("STATUS")
 	sequencePattern     = propertyPattern("SEQUENCE")
 	rrulePattern        = propertyPattern("RRULE")

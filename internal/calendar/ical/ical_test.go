@@ -357,3 +357,12 @@ END:VEVENT`
 		t.Error("parseVEvent() AllDay = false, want true")
 	}
 }
+
+func TestValidateFeed(t *testing.T) {
+	if err := ValidateFeed("<html><body>Sign in</body></html>"); err == nil {
+		t.Error("HTML should not validate")
+	}
+	if err := ValidateFeed("begin:vcalendar\r\nEND:VCALENDAR"); err != nil {
+		t.Errorf("calendar should validate: %v", err)
+	}
+}

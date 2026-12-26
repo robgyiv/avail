@@ -464,3 +464,39 @@ func TestRepeatingMeetingBlocksAvailability(t *testing.T) {
 		t.Errorf("free blocks = %q, want %q", got, want)
 	}
 }
+
+func transpTestRange() (time.Time, time.Time) {
+	return time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+}
+
+func TestParseCalendar_TransparentAndCancelledDontBlock(t *testing.T) {
+	data := "BEGIN:VCALENDAR\r\n" +
+		"BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20260310T100000Z\r\nDTEND:20260310T110000Z\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20260311T100000Z\r\nDTEND:20260311T110000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:c\r\nDTSTART:20260312T100000Z\r\nDTEND:20260312T110000Z\r\nTRANSP:OPAQUE\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	s, e := transpTestRange()
+	events, err := ParseCalendar(data, s, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Start.Day() != 12 {
+		t.Fatalf("want only the opaque event, got %v", events)
+	}
+}
+
+func TestParseCalendar_TransparentOverrideRemovesOriginal(t *testing.T) {
+	data := "BEGIN:VCALENDAR\r\n" +
+		"BEGIN:VEVENT\r\nUID:s\r\nDTSTART:20260302T100000Z\r\nDTEND:20260302T110000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20260303T100000Z\r\nDTSTART:20260303T100000Z\r\nDTEND:20260303T110000Z\r\nTRANSP:TRANSPARENT\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20260304T100000Z\r\nDTSTART:20260304T100000Z\r\nDTEND:20260304T110000Z\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	s, e := transpTestRange()
+	events, err := ParseCalendar(data, s, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Start.Day() != 2 {
+		t.Fatalf("want only the 2nd, got %v", events)
+	}
+}
