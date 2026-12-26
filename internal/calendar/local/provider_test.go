@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,5 +140,24 @@ func TestProvider_LoadToken(t *testing.T) {
 	err := provider.LoadToken(context.Background())
 	if err == nil {
 		t.Error("LoadToken() should return error for local provider")
+	}
+}
+
+func TestProvider_TildeExpansionAndMissingFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := NewProviderFromPath("~/cal.ics")
+	if want := filepath.Join(home, "cal.ics"); p.icsFilePath != want {
+		t.Fatalf("path = %q, want %q", p.icsFilePath, want)
+	}
+	_, err := p.ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour))
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("want clear not-found error, got %v", err)
+	}
+	if err := os.WriteFile(p.icsFilePath, []byte("<html>login</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour)); err == nil {
+		t.Error("non-iCalendar file should error")
 	}
 }

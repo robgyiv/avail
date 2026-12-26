@@ -5,8 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/robgyiv/avail/internal/config"
+	"github.com/zalando/go-keyring"
 )
 
 func TestProvider_Authenticate_EmptyURL(t *testing.T) {
@@ -174,13 +178,10 @@ func TestProvider_ListEvents_EmptyResponse(t *testing.T) {
 	provider := NewProviderFromURL(server.URL)
 	provider.calendarURL = server.URL
 
-	events, err := provider.ListEvents(context.Background(), time.Now(), time.Now().Add(24*time.Hour))
-	if err != nil {
-		t.Errorf("ListEvents() error = %v, expected no error for empty response", err)
-	}
-	// ListEvents may return nil for empty response (no events found)
-	if events != nil && len(events) != 0 {
-		t.Errorf("ListEvents() returned %d events, want 0 or nil", len(events))
+	// An empty body isn't a calendar, so it must not read as "no events".
+	_, err := provider.ListEvents(context.Background(), time.Now(), time.Now().Add(24*time.Hour))
+	if err == nil {
+		t.Error("ListEvents() should error for a response that isn't iCalendar")
 	}
 }
 
@@ -219,7 +220,7 @@ func TestNormalizeCalendarURL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := normalizeCalendarURL(tt.input)
+			got, _ := normalizeCalendarURL(tt.input)
 			if got != tt.want {
 				t.Errorf("normalizeCalendarURL() = %q, want %q", got, tt.want)
 			}
@@ -227,21 +228,57 @@ func TestNormalizeCalendarURL(t *testing.T) {
 	}
 }
 
-func TestProvider_LoadToken_NotFound(t *testing.T) {
-	provider := NewProvider()
-
-	// This will fail because we can't easily mock the keyring
-	// But we can test the error handling path
-	err := provider.LoadToken(context.Background())
-	if err == nil {
-		// If keyring is available and has a token, this might succeed
-		// But in a clean test environment, it should fail
-		t.Log("LoadToken() succeeded (may have token in keyring)")
+func TestProvider_BadScheme(t *testing.T) {
+	p := NewProviderFromURL("ftp://example.com/x.ics")
+	if p.IsAuthenticated() {
+		t.Error("bad scheme should not be authenticated")
+	}
+	_, err := p.ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour))
+	if err == nil || !strings.Contains(err.Error(), "url must start with https://, http:// or webcal://") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }
 
-func TestProvider_LoadToken_InvalidURL(t *testing.T) {
-	// This test would require mocking the keyring, which is complex
-	// For now, we'll skip this and focus on URL validation
-	t.Skip("Requires keyring mocking")
+func TestProvider_HTMLResponseIsError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "<html><body>SECRET-PAGE Please sign in</body></html>")
+	}))
+	defer server.Close()
+	_, err := NewProviderFromURL(server.URL).ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour))
+	if err == nil {
+		t.Fatal("expected error for HTML body")
+	}
+	if strings.Contains(err.Error(), "SECRET-PAGE") {
+		t.Error("error must not include the response body")
+	}
+}
+
+func TestProvider_ErrorOmitsURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	url := server.URL + "/private-token-123/cal.ics"
+	server.Close() // connection will be refused
+	_, err := NewProviderFromURL(url).ListEvents(context.Background(), time.Now(), time.Now().Add(time.Hour))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "private-token-123") {
+		t.Errorf("error leaks URL: %v", err)
+	}
+}
+
+func TestProvider_DoesNotTouchKeyring(t *testing.T) {
+	keyring.MockInit()
+	if err := config.StoreToken("google-token"); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "BEGIN:VCALENDAR\nEND:VCALENDAR")
+	}))
+	defer server.Close()
+	if err := NewProviderFromURL(server.URL).Authenticate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := config.GetToken(); got != "google-token" {
+		t.Errorf("keyring token was changed to %q", got)
+	}
 }
